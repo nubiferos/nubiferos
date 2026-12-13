@@ -92,3 +92,15 @@ jobs:
             desktop-file-validate "$f" || { echo "INVALID: $f"; FAIL=1; }
           done < <(git ls-files 'components/**/*.desktop')
           exit $FAIL
+
+      # Guards the defect class that produced unbootable installs for months:
+      # the boot test only ever proved Calamares STARTS. This builds the real
+      # declared layout (GPT + ESP + LUKS1, no ef02) and runs the project's own
+      # grub-install option sets against it, asserting the EFI path works and
+      # the BIOS path cannot. No ISO needed, so it runs on every push.
+      - name: Install bootloader test (declared layout must be UEFI-bootable)
+        run: |
+          sudo apt-get install -y -qq gdisk cryptsetup-bin dosfstools \
+            grub-efi-amd64-bin grub-pc-bin grub2-common
+          sudo modprobe dm-crypt || true
+          sudo bash testing/test-install-bootloader.sh

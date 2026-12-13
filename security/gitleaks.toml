@@ -56,8 +56,6 @@ paths = [
   '''fixture.*''',
   '''docs/.*''',
   '''\.kiro/.*''',
-  # AWS CLI bundled data files - contain example IPs and API field names
-  '''components/workspace-manager/aws/.*''',
   # Dev scripts with internal IPs
   '''dev/.*''',
   # Credential manager code - stores TO pass, doesn't export secrets
