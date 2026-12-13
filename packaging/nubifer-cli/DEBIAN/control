@@ -1,0 +1,19 @@
+Package: nubifer-cli
+Version: __VERSION__
+Section: admin
+Priority: optional
+Architecture: all
+Depends: bash, python3 (>= 3.11), python3-venv
+Recommends: nubifer-creds, nubifer-workspace, nubifer-security
+Maintainer: NubiferOS Project <info@nubiferos.org>
+Homepage: https://nubiferos.org
+Description: NubiferOS unified command-line interface
+ A single `nubifer` entry point for workspaces, credentials, security
+ scans, the dashboard and configuration, wrapping the individual
+ nubifer-* tools behind one consistent command surface.
+ .
+ Installed into its own virtual environment because its Python
+ dependencies (typer, rich, pyyaml) are not all packaged for the
+ Debian base, and PEP 668 forbids pip touching the system
+ interpreter. The venv is created with --system-site-packages, so
+ anything Debian does provide is reused rather than duplicated.

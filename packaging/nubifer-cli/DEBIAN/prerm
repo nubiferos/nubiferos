@@ -1,0 +1,12 @@
+#!/bin/bash
+set -e
+
+rm -f /usr/local/bin/nubifer
+
+# On full removal drop the venv too; it is generated at install time and
+# nothing in it is user data. Kept on upgrade so postinst can reuse it.
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    rm -rf /opt/nubiferos/nubifer-cli/.venv
+fi
+
+echo "nubifer-cli: removed"

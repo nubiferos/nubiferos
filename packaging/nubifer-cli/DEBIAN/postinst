@@ -1,0 +1,46 @@
+#!/bin/bash
+set -e
+
+# The CLI declares typer/rich/pyyaml, and not all of those are packaged for
+# the Debian base. PEP 668 means pip must not touch the system interpreter,
+# so the package ships its source and builds a venv here — the same approach
+# nubifer-ai uses. --system-site-packages reuses whatever Debian does provide.
+INSTALL_DIR="/opt/nubiferos/nubifer-cli"
+VENV_DIR="${INSTALL_DIR}/.venv"
+
+# Deliberately NOT under `set -e`: nubifer-update.timer installs this
+# unattended every six hours, and a pip failure (no network, an unresolvable
+# dependency) must not leave dpkg in a half-configured state and wedge apt for
+# the whole system. A missing CLI is an inconvenience; a broken package
+# manager is an outage. So this reports failure loudly and still exits 0.
+setup_venv() {
+    python3 -m venv --system-site-packages "$VENV_DIR" || return 1
+    "${VENV_DIR}/bin/pip" install --no-cache-dir --quiet "$INSTALL_DIR" || return 1
+    return 0
+}
+
+if [ -d "$INSTALL_DIR/src" ] && [ ! -x "${VENV_DIR}/bin/nubifer" ]; then
+    echo "nubifer-cli: setting up Python virtual environment..."
+    if setup_venv; then
+        echo "nubifer-cli: Python packages installed"
+    else
+        rm -rf "$VENV_DIR"
+        echo "nubifer-cli: WARNING - could not build the virtual environment." >&2
+        echo "nubifer-cli: the 'nubifer' command is NOT available. Retry with:" >&2
+        echo "nubifer-cli:   sudo dpkg-reconfigure nubifer-cli" >&2
+        echo "nubifer-cli: (needs network access to fetch typer/rich)" >&2
+        exit 0
+    fi
+fi
+
+if [ -x "${VENV_DIR}/bin/nubifer" ]; then
+    ln -sf "${VENV_DIR}/bin/nubifer" /usr/local/bin/nubifer
+    echo "nubifer-cli: /usr/local/bin/nubifer ready"
+else
+    # Loud, because a silently absent entry point is precisely the class of
+    # failure this package's own build-time guard exists to prevent.
+    echo "nubifer-cli: WARNING - no 'nubifer' entry point in the venv;" \
+         "the command will not be available" >&2
+fi
+
+echo "nubifer-cli: installation complete"

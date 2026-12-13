@@ -971,7 +971,39 @@ fi
 build_package "nubifer-branding"
 
 # ============================================
-# 10. nubifer-ai
+# 10. nubifer-cli
+# ============================================
+# The unified `nubifer` command. Its Python deps (typer, rich, pyyaml) are not
+# all packaged for the Debian base and PEP 668 forbids pip touching the system
+# interpreter, so the source ships under /opt and postinst builds a venv from
+# it — the same approach nubifer-ai uses.
+PKG="${PROJECT_ROOT}/packaging/nubifer-cli"
+CLI_SRC="${PROJECT_ROOT}/components/nubifer-cli"
+CLI_DEST="$PKG/opt/nubiferos/nubifer-cli"
+
+# Rebuild the staged tree each run so a stale copy can never ship.
+rm -rf "$PKG/opt"
+mkdir -p "$CLI_DEST"
+cp -r "$CLI_SRC/src" "$CLI_DEST/"
+cp "$CLI_SRC/pyproject.toml" "$CLI_DEST/"
+[ -f "$CLI_SRC/README.md" ] && cp "$CLI_SRC/README.md" "$CLI_DEST/"
+
+# Tests and caches have no business in a shipped package.
+find "$CLI_DEST" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+find "$CLI_DEST" -name '*.pyc' -delete 2>/dev/null || true
+
+# A package whose entry point cannot resolve is worse than no package, so fail
+# the build rather than discovering it at install time.
+if ! grep -q 'nubifer = "nubifer_cli.main:app"' "$CLI_DEST/pyproject.toml"; then
+    echo "ERROR: nubifer-cli pyproject.toml no longer declares the 'nubifer'" \
+         "entry point; postinst would install a package with no command." >&2
+    exit 1
+fi
+
+build_package "nubifer-cli"
+
+# ============================================
+# 11. nubifer-ai
 # ============================================
 NUBIFERAI_REPO="https://github.com/nubiferos/nubiferai.git"
 NUBIFERAI_BRANCH="trunk"

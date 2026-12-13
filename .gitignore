@@ -65,3 +65,6 @@ bfg-*.jar.*
 # workspace-manager wrappers invoke the distro-packaged /usr/bin/aws.
 # Re-fetch from Amazon if a bundled copy is ever genuinely needed.
 components/workspace-manager/aws/
+
+# Build-time staging tree (source staged for the postinst venv)
+packaging/nubifer-cli/opt/
