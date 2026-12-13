@@ -12,6 +12,75 @@ This document tracks known bugs, issues, and planned fixes for NubiferOS.
 
 ## Active Issues
 
+### 🟡 HIGH: Install Completion Is Still Unverified by CI
+**Status**: OPEN
+**Priority**: High
+**Discovered**: 2026-12-13
+
+**Current State**: The CI boot test proves the ISO boots and Calamares
+starts. Nothing verifies that an installation *finishes* and yields a
+bootable system. That gap concealed a real defect for months (see the
+resolved bootloader entry below): every nightly run was green while real
+installs produced disks with no bootloader.
+
+**Desired State**: An unattended install in CI that asserts the installed
+disk boots — at minimum a GRUB EFI binary present on the ESP and a
+successful second boot into the installed system.
+
+**Related**: issue #12, and the firmware policy in CLAUDE.md.
+
+---
+
+### ✅ RESOLVED: Installs Completed With No Bootloader (UEFI/BIOS mismatch)
+**Status**: FIXED
+**Fixed**: 2026-12-13
+**Commit**: d45290b
+
+**Issue**: Installs ran to completion and left an unbootable disk. Reading a
+July 2026 install image showed the LUKS1 root created correctly
+(aes-xts-plain64, sha256) but GPT with a zeroed MBR bootstrap area, no BIOS
+boot partition, no FAT ESP, and no GRUB in the first 1MB — GRUB was never
+installed.
+
+**Cause**: `bootloader.conf` is EFI-first (`--target=x86_64-efi`) and
+`partition.conf` declares no ef02 BIOS boot partition, but both
+`testing/launch-vm.sh` and `testing/test-iso-boot.sh` booted SeaBIOS. Calamares
+took its i386-pc fallback, where `grub-install` cannot embed core.img on GPT
+without an ef02 partition. The hybrid ISO boots under either firmware, which
+is why the boot test never caught it.
+
+**Fix**: Both harnesses attach OVMF via pflash on q35; CI installs the `ovmf`
+package; the live `.xinitrc` refuses a legacy-BIOS install with an explanation
+rather than producing an unbootable disk. NubiferOS is UEFI-only.
+
+---
+
+### ✅ RESOLVED: ISO Builds Failed Silently for Five Months
+**Status**: FIXED
+**Fixed**: 2026-12-13
+**Commit**: 6bb2d40
+
+**Issue**: No ISO built between 2026-07-22 and 2026-12-13.
+
+**Causes**: Two, compounding.
+1. `efi_uga` was removed from GRUB upstream; the hardcoded module list in
+   `build-iso.sh` still requested it, so `grub-mkstandalone` failed once the
+   runner image picked up a newer `grub-efi-amd64-bin`.
+2. The CI build step piped through `tee` without `pipefail`, so the step
+   reported tee's exit status. The build failed, the step passed, and the job
+   only tripped later on "No ISO found!" with nothing naming the cause.
+
+Compounding both: GitHub disabled the nightly `Build NubiferOS ISO` and
+`Security Scan` schedules for repository inactivity after 60 days, so between
+September and December no build was even attempted.
+
+**Fix**: `grub_available_modules()` filters the requested module list to what
+the installed grub ships and warns about the rest; `BOOTX64.EFI` is asserted
+non-empty; `set -o pipefail` added to the build step. Re-enable disabled
+schedules with `gh workflow enable`.
+
+---
+
 ### 🟢 LOW: Legacy v1.x Git Tags
 **Status**: KNOWN
 **Priority**: Low (cosmetic, no functional impact)

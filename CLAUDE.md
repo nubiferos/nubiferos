@@ -2,11 +2,19 @@
 
 > Operational knowledge for AI assistants. See `.kiro/specs/` for requirements/design docs.
 
-## Project State (July 2026)
+## Project State (Dec 2026)
 
 **Released:** v0.1.6 (2026-07-20, build 68638d8) — first public alpha. Tag,
 ISO, and contents agree (use the `current` release_type; see Release below).
 Current dev cycle: 0.1.7.
+
+**Resumed Dec 2026 after a five-month pause.** Two independent breakages had
+to be cleared before anything built again — disabled cron schedules and a
+GRUB module removal masked by a missing `pipefail` — plus the UEFI/BIOS
+mismatch that made installs produce unbootable disks. See
+`docs/KNOWN_ISSUES.md` for all three. Phase 2 (modern-cloud-auth) is one task
+from done: only 4.2, regression-testing the static-key/credential_process/STS
+runtime path, remains open.
 
 **Current Focus:** Phase 2 — modern cloud auth (SSO/role-based, workspace-
 scoped sessions). Spec: `.kiro/specs/modern-cloud-auth/`.
@@ -48,6 +56,14 @@ A `build-iso` concurrency group means two builds can never run at once.
 (History: pushes used to trigger builds, causing 2-3 simultaneous ISO
 builds per commit burst — the origin of the old never-push-without-asking
 rule, now obsolete.)
+
+**Schedules die after 60 days idle.** GitHub disables cron-triggered
+workflows when a repo sees no activity for 60 days. After the last July 2026
+commit, `Build NubiferOS ISO` and `Security Scan` were both flipped to
+`disabled_inactivity` around Sept 20 and simply stopped. Check with
+`gh workflow list --all` and revive with `gh workflow enable "<name>"` —
+nothing in the Actions UI announces this, and a quiet stretch is enough to
+trigger it.
 
 ## Release Procedure
 
@@ -122,9 +138,33 @@ settings.conf defines:
 6. shellprocess@debug-devices     # Verify /dev visible in chroot
 7. [system config modules...]
 8. shellprocess@prepare-bootloader
-9. bootloader                     # GRUB installation <-- CURRENTLY FAILING
+9. bootloader                     # GRUB installation (UEFI only - see below)
 10. umount
 ```
+
+### Firmware: UEFI only (Dec 2026)
+
+`bootloader.conf` installs GRUB with `--target=x86_64-efi`, and
+`partition.conf` lays out GPT with an ESP but **no BIOS boot partition**
+(type ef02). Under legacy BIOS, Calamares silently falls back to
+`grubPCInstallOptions` (i386-pc), where `grub-install` cannot embed core.img
+on GPT without an ef02 partition. The install then runs to completion and
+leaves an **unbootable disk** — this was the long-standing "bootloader step
+failing" symptom, diagnosed by reading a July install image: LUKS1 root
+created correctly, but a zeroed MBR bootstrap area and no GRUB anywhere.
+
+The ISO is hybrid (`-eltorito-alt-boot -e boot/grub/efi.img`), so it boots
+under either firmware. That is why `test-iso-boot.sh` passed for months under
+SeaBIOS while real installs produced no bootloader — the boot test only ever
+proved Calamares *starts*, never that an install *completes*.
+
+- `testing/launch-vm.sh` and `testing/test-iso-boot.sh` attach OVMF via
+  pflash on q35, each with its own writable VARS store. Do NOT remove this.
+- The live `.xinitrc` refuses to install on legacy BIOS, emitting a
+  `NUBIFER-BOOT-TEST: firmware-unsupported-bios` marker that the boot test
+  recognizes and fails on immediately.
+- If legacy BIOS support is ever wanted, add an ef02 BIOS boot partition to
+  `partition.conf` — do not just re-point the harness at SeaBIOS.
 
 ### Key Files
 
