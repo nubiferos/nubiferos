@@ -11,6 +11,16 @@ on:
       - 'packaging/**'
       - 'build/build-debs.sh'
       - 'build/publish-repo.sh'
+      # Tests are never packaged — build-debs.sh copies named executables,
+      # src/, systemd/ and desktop files, and no tests/ path or component .md
+      # appears anywhere in it. Without these exclusions, adding a single test
+      # file republishes every package at a NEW version
+      # (${BASE_VERSION}-build.${run_number}), which nubifer-update.timer then
+      # pushes to every installed system within six hours as an "upgrade" that
+      # changes nothing. That happened twice on 2026-12-13, builds 53 and 54.
+      - '!components/**/tests/**'
+      - '!components/**/test_*.py'
+      - '!components/**/conftest.py'
   workflow_dispatch:
     inputs:
       version_override:
