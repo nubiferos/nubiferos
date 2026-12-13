@@ -1,6 +1,6 @@
 # NubiferOS Roadmap
 
-**Last Updated**: 2026-03-09
+**Last Updated**: 2026-12-13
 **Maintainer**: Jesse Toporowski
 
 This document tracks planned features, their actual status, and known contradictions between docs. Each item has been audited against the codebase, internal docs, and the published website.
@@ -31,7 +31,10 @@ Full OTA update pipeline so installed systems receive updates without ISO rebuil
 
 ---
 
-## Alpha Blockers
+## Alpha Blockers — all cleared
+
+Kept for provenance; every item below shipped. New work goes under the
+sections that follow.
 
 ### 1. Read-Only Mode: CLI Enforcement
 
@@ -106,11 +109,25 @@ Local cloud command history — logs ALL commands through CLI wrappers, not just
 |---|---|
 | **Priority** | HIGH |
 | **Source** | `docs/KNOWN_ISSUES.md` |
-| **Status** | **Planned** |
+| **Status** | **Partial** (Dec 2026) |
 
 No unattended Calamares config. No post-install test script. Manual QEMU testing only. Estimated effort: 6-8 hours.
 
 ---
+
+Two automated checks landed 2026-12-13, at the two ends of the chain:
+
+- `testing/test-install-bootloader.sh` — builds the declared layout
+  (GPT + ESP + LUKS1, no ef02) and proves the project's own EFI grub-install
+  options land a bootloader while the BIOS options cannot. Runs in Component
+  Tests on every push.
+- `testing/verify-installed-disk.py` — reads a finished disk and reports
+  whether it would boot (ESP present and really FAT, GRUB EFI binary on it,
+  LUKS1 root). Self-tests against synthetic disks in CI.
+
+The middle is still uncovered: nothing drives Calamares, so a sequencing
+regression between "ISO boots" and "disk is bootable" stays invisible until
+someone installs by hand. That is what issue #12 now means.
 
 ### 8. Security Dashboard MVP (GTK3)
 
@@ -137,11 +154,22 @@ No unattended Calamares config. No post-install test script. Manual QEMU testing
 |---|---|
 | **Priority** | HIGH |
 | **Source** | `.kiro/specs/nubifer-unified-cli/requirements.md` |
-| **Status** | **Planned** |
+| **Status** | **Partial** — built and tested, not shipped |
 
 No implementation. Currently uses separate commands: `nubifer-workspace`, `nubifer-creds`, `nubifer-dashboard`.
 
 ---
+
+Correction (2026-12-13): this was marked Planned, but
+`components/nubifer-cli/` already holds ~760 LOC across seven command modules
+(workspace, creds, scan, dashboard, config, version) with a typer entry point
+and 29 pytest/hypothesis tests. Those tests ran nowhere until 2026-12-13 —
+Component Tests skipped the suite by name and it could not run locally — and
+now have their own CI job.
+
+What is genuinely missing is packaging: nothing in `build/` or `packaging/`
+references nubifer-cli, so it does not ship in the ISO or as a .deb. The work
+left is a package and an install path, not an implementation.
 
 ### 10. Resource Viewer & GUI Cloud Browser
 
