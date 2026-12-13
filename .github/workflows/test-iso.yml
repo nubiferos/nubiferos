@@ -17,18 +17,56 @@ on:
 permissions:
   id-token: write
   contents: read
+  actions: read      # the guard job reads the triggering run's job list
 
 env:
   ISO_BUCKET: nubiferos-iso
   AWS_REGION: us-east-1
 
 jobs:
-  test-iso:
+  # A nightly run whose guard job decides not to build still concludes
+  # "success", so keying only on conclusion made this workflow re-download and
+  # re-boot-test the SAME staging ISO every night for two months, re-certifying
+  # an artifact already marked tested. Ask whether a build actually happened.
+  guard:
     runs-on: ubuntu-latest
-    # Skip if auto-triggered by a failed build
-    if: >
-      github.event_name == 'workflow_dispatch' ||
-      github.event.workflow_run.conclusion == 'success'
+    outputs:
+      should_test: ${{ steps.check.outputs.should_test }}
+    steps:
+    - name: Did the triggering run actually build an ISO?
+      id: check
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          echo "should_test=true" >> $GITHUB_OUTPUT
+          echo "Manual dispatch — testing whichever ISO is requested."
+          exit 0
+        fi
+
+        if [ "${{ github.event.workflow_run.conclusion }}" != "success" ]; then
+          echo "should_test=false" >> $GITHUB_OUTPUT
+          echo "Triggering build concluded '${{ github.event.workflow_run.conclusion }}' — nothing to test."
+          exit 0
+        fi
+
+        # The run succeeded, but its build-iso job may have been skipped by the
+        # nightly commit guard. Only a job that actually ran produced an ISO.
+        CONCLUSION=$(gh api           "repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}/jobs"           --jq '.jobs[] | select(.name == "build-iso") | .conclusion' 2>/dev/null | head -1)
+
+        echo "build-iso job conclusion: ${CONCLUSION:-<not found>}"
+        if [ "$CONCLUSION" = "success" ]; then
+          echo "should_test=true" >> $GITHUB_OUTPUT
+          echo "A new ISO was built — testing it."
+        else
+          echo "should_test=false" >> $GITHUB_OUTPUT
+          echo "No ISO was built this run (job '${CONCLUSION:-missing}') — skipping."
+        fi
+
+  test-iso:
+    needs: guard
+    if: needs.guard.outputs.should_test == 'true'
+    runs-on: ubuntu-latest
 
     steps:
     - name: Checkout code
