@@ -20,61 +20,90 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v5
       
+    # continue-on-error was set here, so a leaked secret could not fail this
+    # workflow. gitleaks has concluded success on every recent run, so making
+    # it authoritative changes nothing except that findings now matter.
     - name: Run gitleaks (secret detection)
       uses: gitleaks/gitleaks-action@v3
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      continue-on-error: true
       
     - name: Install shellcheck
       run: sudo apt-get install -y shellcheck
       
     - name: Run shellcheck on scripts
       run: |
-        echo "=========================================="
-        echo "Running ShellCheck on shell scripts"
-        echo "=========================================="
-        
+        # This counted WARNINGS inside a `find | while read` subshell, so every
+        # increment was discarded when the subshell exited — and nothing
+        # examined the count anyway. The step could not fail.
+        #
+        # error-severity findings now fail the job. The tree is clean at that
+        # bar as of 2026-12-13, after fixing four real bugs it had been
+        # hiding: two `[ -d glob ]` tests in install-cloud-tools.sh, one in
+        # check-users.sh, and a `[ x != *glob* ]` string comparison in
+        # security-monitor.sh. Warning severity is reported for visibility but
+        # does not gate, since 40 files currently trip it.
         ERRORS=0
-        WARNINGS=0
-        
-        # Find all shell scripts
-        find . -name "*.sh" -type f ! -path "./.git/*" ! -path "./work/*" ! -path "./output/*" | while read script; do
-          echo "Checking: $script"
-          if ! shellcheck -S warning "$script" 2>/dev/null; then
-            ((WARNINGS++)) || true
+        WARN_FILES=0
+
+        while IFS= read -r script; do
+          if ! out=$(shellcheck -S error -f gcc "$script" 2>/dev/null); then
+            if [ -n "$out" ]; then
+              echo "$out"
+              ERRORS=$((ERRORS + 1))
+            fi
           fi
-        done
-        
+          shellcheck -S warning "$script" > /dev/null 2>&1 || WARN_FILES=$((WARN_FILES + 1))
+        done < <(git ls-files '*.sh')
+
         echo ""
-        echo "ShellCheck complete"
-        
+        echo "Files with error-severity findings:   $ERRORS"
+        echo "Files with warning-severity findings: $WARN_FILES (not gating)"
+
+        if [ "$ERRORS" -gt 0 ]; then
+          echo "::error::shellcheck found error-severity problems in $ERRORS file(s)."
+          exit 1
+        fi
+        echo "✓ no error-severity shellcheck findings"
+
     - name: Check for hardcoded credentials patterns
       run: |
-        echo "=========================================="
-        echo "Checking for credential patterns"
-        echo "=========================================="
-        
-        # Patterns that should NOT appear in code
+        # FOUND was set and then never used, so this step could not fail.
+        # Two of the original patterns also had to change to make failing safe:
+        #   - 'aws_secret_access_key\s*=\s*[^$]' matched boto3 keyword
+        #     arguments bound to variables (aws_secret_access_key=creds[...]),
+        #     which are not hardcoded secrets. A real one is a quoted literal
+        #     with entropy.
+        #   - 'BEGIN RSA PRIVATE KEY' matched this workflow's own pattern list.
         PATTERNS=(
-          'AKIA[0-9A-Z]{16}'                    # AWS Access Key
-          'aws_secret_access_key\s*=\s*[^$]'   # Hardcoded AWS secret
-          'password\s*=\s*["\x27][^$\{]'       # Hardcoded password
-          'BEGIN RSA PRIVATE KEY'              # Private key
-          'BEGIN OPENSSH PRIVATE KEY'          # SSH private key
+          'AKIA[0-9A-Z]{16}'
+          'aws_secret_access_key[[:space:]]*=[[:space:]]*["'"'"'][A-Za-z0-9/+=]{30,}'
+          'password[[:space:]]*=[[:space:]]*["'"'"'][^"'"'"'$\{][^"'"'"']{7,}'
+          '-----BEGIN [A-Z ]*PRIVATE KEY-----'
         )
-        
+
         FOUND=0
         for pattern in "${PATTERNS[@]}"; do
-          if grep -rE "$pattern" --include="*.py" --include="*.sh" --include="*.yaml" --include="*.yml" --include="*.conf" . 2>/dev/null | grep -v "example" | grep -v "placeholder" | grep -v "test" | head -5; then
-            echo "⚠️  Found potential credential pattern: $pattern"
+          # Excluded: generated packaging staging trees (copies of component
+          # source), and this file, which necessarily contains the patterns.
+          hits=$(grep -rEn "$pattern" \
+                   --include='*.py' --include='*.sh' --include='*.yaml' \
+                   --include='*.yml' --include='*.conf' \
+                   --exclude-dir=.git --exclude-dir=work --exclude-dir=output \
+                   . 2>/dev/null \
+                 | grep -vE '^\./(packaging/[^/]+/(usr|opt)|\.github/workflows/security-scan\.yml)' \
+                 | grep -viE 'example|placeholder|/tests?/|test_' | head -5 || true)
+          if [ -n "$hits" ]; then
+            echo "$hits"
+            echo "::error::Potential hardcoded credential matching: $pattern"
             FOUND=1
           fi
         done
-        
-        if [ $FOUND -eq 0 ]; then
-          echo "✓ No hardcoded credentials detected"
+
+        if [ "$FOUND" -ne 0 ]; then
+          exit 1
         fi
+        echo "✓ No hardcoded credentials detected"
 
   build-log-analysis:
     runs-on: ubuntu-latest

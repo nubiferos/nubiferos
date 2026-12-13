@@ -31,7 +31,7 @@ if [ "$1" == "--user" ]; then
     echo "  Make sure ~/.local/bin is in your PATH"
 elif [ "$1" == "--dev" ]; then
     echo "Installing in development mode..."
-    pip3 install -e "$SCRIPT_DIR[dev]"
+    pip3 install -e "${SCRIPT_DIR}[dev]"
     echo "✓ Installed in editable mode"
 elif [ "$EUID" -eq 0 ]; then
     echo "Installing system-wide..."

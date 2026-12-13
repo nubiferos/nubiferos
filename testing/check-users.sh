@@ -29,7 +29,7 @@ grep -v '/nologin\|/false' /etc/passwd | awk -F: '$3 >= 1000 {print $1 " - " $7}
 echo ""
 echo "5. GDM user list (if available):"
 echo "--------------------------------"
-if [ -f /var/lib/AccountsService/users/* ]; then
+if compgen -G "/var/lib/AccountsService/users/*" > /dev/null; then
     ls -1 /var/lib/AccountsService/users/
 else
     echo "No AccountsService users found"

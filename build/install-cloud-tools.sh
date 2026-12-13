@@ -924,7 +924,7 @@ install_vscodium() {
 # Install IntelliJ IDEA Community Edition
 install_intellij_ce() {
     # Check if already installed
-    if [ -d "${CHROOT_DIR}/opt/idea-IC-"* ] 2>/dev/null || chroot_exec "command -v idea" &>/dev/null; then
+    if compgen -G "${CHROOT_DIR}/opt/idea-IC-*" > /dev/null || chroot_exec "command -v idea" &>/dev/null; then
         log "INFO" "IntelliJ IDEA CE already installed, skipping..."
         return 0
     fi
@@ -943,7 +943,7 @@ install_intellij_ce() {
 # Install PyCharm Community Edition
 install_pycharm_ce() {
     # Check if already installed
-    if [ -d "${CHROOT_DIR}/opt/pycharm-community-"* ] 2>/dev/null || chroot_exec "command -v pycharm" &>/dev/null; then
+    if compgen -G "${CHROOT_DIR}/opt/pycharm-community-*" > /dev/null || chroot_exec "command -v pycharm" &>/dev/null; then
         log "INFO" "PyCharm CE already installed, skipping..."
         return 0
     fi

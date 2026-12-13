@@ -130,19 +130,42 @@ generate_report() {
     local bios_warn=$(check_bios_password)
     local boot_warn=$(check_boot_order)
     
-    # Count issues
-    [ -n "$sb_warn" ] && [ "$sb_warn" != *"ℹ️"* ] && ((warnings++))
-    [ -n "$tpm_warn" ] && ((warnings++))
-    [ -n "$luks_warn" ] && ((critical_issues++))
-    [ -n "$bios_warn" ] && ((critical_issues++))
-    [ -n "$boot_warn" ] && ((warnings++))
-    
+    # Count issues.
+    #
+    # These were `[ -n "$x" ] && ((counter++))`, which this script's `set -e`
+    # turns into an early exit two different ways:
+    #   - ((counter++)) returns status 1 when counter is 0, so the first issue
+    #     ever counted failed the && list and aborted the script
+    #   - a passing check leaves $x empty, so [ -n "$x" ] fails and the && list
+    #     aborts just the same
+    # Either way generate_report died before writing CRITICAL_ISSUES and
+    # WARNINGS to the status file, so main() read empty counts. `if` blocks are
+    # not subject to set -e, and $((n + 1)) always succeeds.
+    #
+    # The secure-boot test also used [ "$x" != *"ℹ️"* ], which inside [ ] is a
+    # literal string comparison, not a glob match — it was true for every value
+    # except the literal three characters *ℹ️*, so informational secure-boot
+    # output was counted as a warning. [[ ]] does match the pattern.
+    if [ -n "$sb_warn" ] && [[ "$sb_warn" != *"ℹ️"* ]]; then
+        warnings=$((warnings + 1))
+    fi
+    if [ -n "$tpm_warn" ]; then
+        warnings=$((warnings + 1))
+    fi
+    if [ -n "$luks_warn" ]; then
+        critical_issues=$((critical_issues + 1))
+    fi
+    if [ -n "$bios_warn" ]; then
+        critical_issues=$((critical_issues + 1))
+    fi
+    if [ -n "$boot_warn" ]; then
+        warnings=$((warnings + 1))
+    fi
+
     # Print warnings
-    [ -n "$sb_warn" ] && echo "$sb_warn"
-    [ -n "$tpm_warn" ] && echo "$tpm_warn"
-    [ -n "$luks_warn" ] && echo "$luks_warn"
-    [ -n "$bios_warn" ] && echo "$bios_warn"
-    [ -n "$boot_warn" ] && echo "$boot_warn"
+    for warn in "$sb_warn" "$tpm_warn" "$luks_warn" "$bios_warn" "$boot_warn"; do
+        [ -n "$warn" ] && echo "$warn"
+    done || true
     
     echo ""
     echo "Critical Issues: $critical_issues"
@@ -192,9 +215,12 @@ show_gui_warning() {
 
 # Main execution
 main() {
-    # Generate report
-    generate_report
-    local exit_code=$?
+    # Generate report.
+    # generate_report returns the critical-issue count, so a non-zero return is
+    # expected rather than exceptional. Called plainly under `set -e` that
+    # aborted main() before it could read the counts, so capture it explicitly.
+    local exit_code=0
+    generate_report || exit_code=$?
     
     # Get counts
     local critical=$(grep "CRITICAL_ISSUES=" "$SECURITY_STATUS" | cut -d= -f2)
