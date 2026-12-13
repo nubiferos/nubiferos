@@ -136,6 +136,10 @@ jobs:
 
     - name: Build ISO
       run: |
+        # pipefail is load-bearing: without it this pipeline reports tee's
+        # exit status, so a failed build still passed this step and the job
+        # only tripped later on "No ISO found!" — if at all.
+        set -o pipefail
         export NON_INTERACTIVE=true
         sudo -E bash -x ./build-nubiferos.sh 2>&1 | tee build.log || {
           echo "BUILD FAILED!"

@@ -96,6 +96,33 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 # Check dependencies
+# Echo only those GRUB modules that the installed grub actually ships for a
+# platform, warning about any that were requested but are unavailable. Module
+# names come and go between GRUB releases; asking for a removed one makes
+# grub-mkstandalone fail outright.
+grub_available_modules() {
+    local platform="$1" requested="$2"
+    local dir="/usr/lib/grub/${platform}"
+    local kept="" dropped="" m
+
+    for m in ${requested}; do
+        if [ -f "${dir}/${m}.mod" ]; then
+            kept="${kept}${kept:+ }${m}"
+        else
+            dropped="${dropped}${dropped:+ }${m}"
+        fi
+    done
+
+    if [ -n "${dropped}" ]; then
+        log "WARN" "GRUB ${platform}: skipping unavailable modules: ${dropped}" >&2
+    fi
+    if [ -z "${kept}" ]; then
+        log "ERROR" "GRUB ${platform}: none of the requested modules exist in ${dir}" >&2
+        return 1
+    fi
+    echo "${kept}"
+}
+
 check_dependencies() {
     log "INFO" "Checking build dependencies..."
     
@@ -1049,7 +1076,7 @@ EOF
         --format=i386-pc \
         --output="boot/grub/core.img" \
         --install-modules="linux normal iso9660 biosdisk memdisk search search_fs_file search_fs_uuid tar ls all_video gfxterm configfile part_msdos part_gpt" \
-        --modules="linux normal iso9660 biosdisk memdisk search search_fs_file configfile part_msdos part_gpt" \
+        --modules="$(grub_available_modules i386-pc "linux normal iso9660 biosdisk memdisk search search_fs_file configfile part_msdos part_gpt")" \
         --locales="" \
         --fonts="" \
         "boot/grub/grub.cfg=boot/grub/embedded.cfg"
@@ -1076,15 +1103,31 @@ ls
 EOF
     
     # Create GRUB EFI image
+    #
+    # GRUB's module set drifts between releases: efi_uga was removed upstream,
+    # and because CI piped the build through tee (masking the exit status) the
+    # resulting grub-mkstandalone failure produced no ISO for months without
+    # failing a single job. Request what we want, ship what exists, and say
+    # out loud which modules were dropped. efi_gop + all_video cover UEFI
+    # graphics, so losing efi_uga costs nothing.
     mkdir -p "${ISO_DIR}/EFI/BOOT"
+    EFI_INSTALL_MODULES=$(grub_available_modules x86_64-efi \
+        "linux normal iso9660 efi_gop efi_uga search search_fs_file search_fs_uuid tar ls all_video gfxterm configfile part_msdos part_gpt echo test read")
+    EFI_MODULES=$(grub_available_modules x86_64-efi \
+        "linux normal iso9660 efi_gop efi_uga search search_fs_file configfile part_msdos part_gpt echo test read")
     grub-mkstandalone \
         --format=x86_64-efi \
         --output="${ISO_DIR}/EFI/BOOT/BOOTX64.EFI" \
-        --install-modules="linux normal iso9660 efi_gop efi_uga search search_fs_file search_fs_uuid tar ls all_video gfxterm configfile part_msdos part_gpt echo test read" \
-        --modules="linux normal iso9660 efi_gop efi_uga search search_fs_file configfile part_msdos part_gpt echo test read" \
+        --install-modules="${EFI_INSTALL_MODULES}" \
+        --modules="${EFI_MODULES}" \
         --locales="" \
         --fonts="" \
         "boot/grub/grub.cfg=${ISO_DIR}/EFI/boot/embedded.cfg"
+
+    [ -s "${ISO_DIR}/EFI/BOOT/BOOTX64.EFI" ] || {
+        log "ERROR" "grub-mkstandalone produced no BOOTX64.EFI — the ISO would not boot under UEFI"
+        exit 1
+    }
     
     # Create FAT EFI boot image
     log "INFO" "Creating EFI boot image..."
