@@ -27,6 +27,21 @@ installs produced disks with no bootloader.
 disk boots — at minimum a GRUB EFI binary present on the ESP and a
 successful second boot into the installed system.
 
+**Partial mitigation (2026-12-13)**: two checks now exist, neither of which
+needs a human.
+- `testing/test-install-bootloader.sh` (Component Tests, every push) builds
+  the declared layout and proves the EFI option set lands a bootloader while
+  the BIOS set cannot.
+- `testing/verify-installed-disk.py` inspects a finished disk read-only and
+  reports whether it would boot — ESP present and really FAT, a GRUB EFI
+  binary on it, LUKS1 root. Run it after any manual install:
+  `testing/verify-installed-disk.py ~/.cache/nubiferos-iso/NubiferOS-Test.qcow2`.
+  It reproduces the July 2026 diagnosis in seconds and self-tests in CI.
+
+What remains is the middle: nothing drives Calamares itself, so a sequencing
+regression between "ISO boots" and "disk is bootable" is still invisible until
+someone installs by hand.
+
 **Related**: issue #12, and the firmware policy in CLAUDE.md.
 
 ---

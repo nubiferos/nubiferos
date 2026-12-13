@@ -99,6 +99,16 @@ jobs:
       # declared layout (GPT + ESP + LUKS1, no ef02) and runs the project's own
       # grub-install option sets against it, asserting the EFI path works and
       # the BIOS path cannot. No ISO needed, so it runs on every push.
+      # The installed-disk verifier checks its own verdicts against synthetic
+      # disks of known outcome, including the exact July 2026 failure shape
+      # (a LUKS volume wearing the ESP type GUID). A verifier nobody verifies
+      # is just a confident opinion.
+      - name: Installed-disk verifier self-test
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mtools
+          python3 testing/verify-installed-disk.py --selftest
+
       - name: Install bootloader test (declared layout must be UEFI-bootable)
         run: |
           sudo apt-get install -y -qq gdisk cryptsetup-bin dosfstools \

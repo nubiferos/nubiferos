@@ -1,0 +1,571 @@
+#!/usr/bin/env python3
+"""
+Verify that a finished NubiferOS install is actually bootable.
+
+This is the check whose absence let installs ship for months with no
+bootloader: the ISO booted, Calamares started, every nightly run went green,
+and the disk that came out the other end could not boot under any firmware.
+Diagnosing that took manual byte-level forensics on a disk image. This is that
+forensics, made repeatable.
+
+Point it at the disk an install produced and it answers the one question that
+matters — would this boot? — by reading the structures directly:
+
+  * protective MBR, and whether its bootstrap area is empty (a GPT disk with
+    no BIOS boot partition and a zeroed bootstrap cannot boot legacy BIOS)
+  * the GPT partition table: an EFI System Partition must exist as its own
+    FAT partition, not as a type GUID stamped on something else
+  * the ESP must really be FAT, and must contain a GRUB EFI binary at
+    EFI/BOOT/BOOTX64.EFI or EFI/<id>/grubx64.efi
+  * the encrypted root must be a LUKS1 container, since GRUB cannot read LUKS2
+
+Everything is parsed from raw bytes in Python: no root, no loop devices, no
+cryptsetup, no mounting. The disk is opened read-only and never written to.
+
+Usage:
+    testing/verify-installed-disk.py <disk.img | /dev/sdX | disk.qcow2>
+    testing/verify-installed-disk.py --bootloader-id nubiferos <disk>
+
+qcow2 input is converted to a temporary sparse raw file with qemu-img, which
+needs free space roughly equal to the disk's used size.
+
+Exit codes: 0 bootable, 1 not bootable, 2 setup error
+"""
+
+import argparse
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import uuid
+
+SECTOR = 512
+
+# GPT partition type GUIDs, as they appear in the published specs.
+ESP_GUID = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+BIOS_BOOT_GUID = "21686148-6449-6E6F-744E-656564454649"
+LINUX_LUKS_GUID = "CA7D7CCB-63ED-4C53-861C-1742536059CC"
+LINUX_FS_GUID = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+
+LUKS_MAGIC = b"LUKS\xba\xbe"
+
+failures = []
+notes = []
+
+
+def ok(msg):
+    print(f"✓ {msg}")
+
+
+def bad(msg):
+    print(f"✗ {msg}")
+    failures.append(msg)
+
+
+def info(msg):
+    print(f"  {msg}")
+
+
+def read_at(fh, offset, length):
+    fh.seek(offset)
+    data = fh.read(length)
+    if len(data) < length:
+        raise EOFError(f"short read at {offset}: wanted {length}, got {len(data)}")
+    return data
+
+
+def decode_type_guid(raw16):
+    """GPT stores the first three GUID fields little-endian, the rest big."""
+    return str(uuid.UUID(bytes_le=raw16)).upper()
+
+
+def parse_gpt(fh):
+    """Return the GPT partition entries as dicts, or raise ValueError."""
+    if read_at(fh, SECTOR, 8) != b"EFI PART":
+        raise ValueError("no GPT header at LBA 1")
+
+    header = read_at(fh, SECTOR, 92)
+    entries_lba, num_entries, entry_size = struct.unpack_from("<QII", header, 72)
+    if not (0 < num_entries <= 1024) or not (128 <= entry_size <= 4096):
+        raise ValueError(f"implausible GPT entry table: {num_entries} x {entry_size}")
+
+    parts = []
+    for i in range(num_entries):
+        raw = read_at(fh, entries_lba * SECTOR + i * entry_size, entry_size)
+        type_guid = decode_type_guid(raw[0:16])
+        if type_guid == "00000000-0000-0000-0000-000000000000":
+            continue
+        first_lba, last_lba = struct.unpack_from("<QQ", raw, 32)
+        name = raw[56:128].decode("utf-16-le", errors="replace").rstrip("\x00")
+        parts.append({
+            "index": i + 1,
+            "type": type_guid,
+            "first_lba": first_lba,
+            "last_lba": last_lba,
+            "name": name,
+            "size_bytes": (last_lba - first_lba + 1) * SECTOR,
+        })
+    return parts
+
+
+def human(n):
+    size = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
+            return f"{int(size)}B" if unit == "B" else f"{size:.1f}{unit}"
+        size /= 1024
+    return f"{size:.1f}TiB"
+
+
+class Fat:
+    """Just enough FAT12/16/32 to answer 'does this path exist?'."""
+
+    def __init__(self, fh, part_offset):
+        self.fh = fh
+        self.base = part_offset
+        bpb = read_at(fh, part_offset, 512)
+
+        if bpb[510:512] != b"\x55\xaa":
+            raise ValueError("no boot-sector signature; partition is not FAT")
+
+        self.bytes_per_sector = struct.unpack_from("<H", bpb, 0x0B)[0]
+        self.sectors_per_cluster = bpb[0x0D]
+        reserved = struct.unpack_from("<H", bpb, 0x0E)[0]
+        num_fats = bpb[0x10]
+        root_entries = struct.unpack_from("<H", bpb, 0x11)[0]
+        fat_size_16 = struct.unpack_from("<H", bpb, 0x16)[0]
+        total_16 = struct.unpack_from("<H", bpb, 0x13)[0]
+        total_32 = struct.unpack_from("<I", bpb, 0x20)[0]
+        fat_size_32 = struct.unpack_from("<I", bpb, 0x24)[0]
+
+        if self.bytes_per_sector not in (512, 1024, 2048, 4096):
+            raise ValueError(f"implausible bytes-per-sector {self.bytes_per_sector}")
+        if self.sectors_per_cluster == 0 or num_fats == 0:
+            raise ValueError("BPB is not a FAT filesystem")
+
+        self.fat_size = fat_size_32 if fat_size_16 == 0 else fat_size_16
+        total_sectors = total_32 if total_16 == 0 else total_16
+        root_dir_sectors = (root_entries * 32 + self.bytes_per_sector - 1) // self.bytes_per_sector
+
+        self.fat_start = reserved
+        self.root_dir_start = reserved + num_fats * self.fat_size
+        self.data_start = self.root_dir_start + root_dir_sectors
+        if self.data_start >= total_sectors or self.fat_size == 0:
+            raise ValueError("BPB geometry is not self-consistent")
+
+        clusters = (total_sectors - self.data_start) // self.sectors_per_cluster
+        self.bits = 12 if clusters < 4085 else (16 if clusters < 65525 else 32)
+        self.root_cluster = struct.unpack_from("<I", bpb, 0x2C)[0] if self.bits == 32 else 0
+        self.root_dir_sectors = root_dir_sectors
+
+    def _sector(self, n, count=1):
+        return read_at(self.fh, self.base + n * self.bytes_per_sector,
+                       count * self.bytes_per_sector)
+
+    def _next_cluster(self, cluster):
+        fat_base = self.base + self.fat_start * self.bytes_per_sector
+        if self.bits == 32:
+            raw = read_at(self.fh, fat_base + cluster * 4, 4)
+            return struct.unpack("<I", raw)[0] & 0x0FFFFFFF
+        if self.bits == 16:
+            raw = read_at(self.fh, fat_base + cluster * 2, 2)
+            return struct.unpack("<H", raw)[0]
+        raw = read_at(self.fh, fat_base + cluster * 3 // 2, 2)
+        val = struct.unpack("<H", raw)[0]
+        return (val >> 4) if cluster & 1 else (val & 0x0FFF)
+
+    def _cluster_bytes(self, cluster):
+        first = self.data_start + (cluster - 2) * self.sectors_per_cluster
+        return self._sector(first, self.sectors_per_cluster)
+
+    def _chain(self, cluster):
+        """Yield each cluster's bytes, guarding against corrupt loops."""
+        seen = set()
+        end = {12: 0x0FF8, 16: 0xFFF8, 32: 0x0FFFFFF8}[self.bits]
+        while 2 <= cluster < end and cluster not in seen:
+            seen.add(cluster)
+            yield self._cluster_bytes(cluster)
+            cluster = self._next_cluster(cluster)
+
+    def _read_dir(self, cluster):
+        if cluster == 0 and self.bits != 32:
+            return self._sector(self.root_dir_start, self.root_dir_sectors)
+        return b"".join(self._chain(cluster))
+
+    @staticmethod
+    def _entries(raw):
+        """Yield (short_name, attr, cluster, size) for live 8.3 entries."""
+        for off in range(0, len(raw) - 31, 32):
+            e = raw[off:off + 32]
+            if e[0] == 0x00:
+                return
+            if e[0] == 0xE5 or e[11] == 0x0F:   # deleted, or an LFN fragment
+                continue
+            base = e[0:8].decode("ascii", errors="replace").rstrip()
+            ext = e[8:11].decode("ascii", errors="replace").rstrip()
+            name = f"{base}.{ext}" if ext else base
+            hi = struct.unpack_from("<H", e, 20)[0]
+            lo = struct.unpack_from("<H", e, 26)[0]
+            yield name.upper(), e[11], (hi << 16) | lo, struct.unpack_from("<I", e, 28)[0]
+
+    def find(self, path):
+        """Resolve an 8.3 path like EFI/BOOT/BOOTX64.EFI -> size, or None."""
+        cluster = self.root_cluster if self.bits == 32 else 0
+        parts = [p.upper() for p in path.strip("/").split("/")]
+        for depth, want in enumerate(parts):
+            last = depth == len(parts) - 1
+            for name, attr, clust, size in self._entries(self._read_dir(cluster)):
+                if name != want:
+                    continue
+                if last:
+                    return size
+                if not attr & 0x10:       # need a directory to keep descending
+                    return None
+                cluster = clust
+                break
+            else:
+                return None
+        return None
+
+    def listdir(self, path=""):
+        cluster = self.root_cluster if self.bits == 32 else 0
+        if path:
+            for want in (p.upper() for p in path.strip("/").split("/")):
+                for name, attr, clust, _ in self._entries(self._read_dir(cluster)):
+                    if name == want and attr & 0x10:
+                        cluster = clust
+                        break
+                else:
+                    return []
+        return [n for n, _, _, _ in self._entries(self._read_dir(cluster))]
+
+
+def to_raw(path, stack):
+    """Return a raw-readable path, converting qcow2 if needed."""
+    with open(path, "rb") as fh:
+        magic = fh.read(4)
+    if magic != b"QFI\xfb":
+        return path
+
+    if not shutil.which("qemu-img"):
+        print("ERROR: qcow2 input needs qemu-img", file=sys.stderr)
+        sys.exit(2)
+    tmpdir = tempfile.mkdtemp(prefix="nubifer-verify-")
+    stack.append(tmpdir)
+    raw = os.path.join(tmpdir, "disk.raw")
+    print(f"qcow2 detected — converting to a sparse raw copy in {tmpdir}")
+    subprocess.run(["qemu-img", "convert", "-O", "raw", path, raw], check=True)
+    return raw
+
+
+def inspect(fh, bootloader_id):
+    print("=" * 60)
+    print("Installed disk verification")
+    print("=" * 60)
+
+    # ---- protective MBR ----------------------------------------------------
+    mbr = read_at(fh, 0, SECTOR)
+    if mbr[510:512] != b"\x55\xaa":
+        bad("no MBR boot signature (0x55AA) — the disk was never partitioned")
+        return 1
+    bootstrap_empty = mbr[0:440] == b"\x00" * 440
+
+    # ---- GPT ---------------------------------------------------------------
+    try:
+        parts = parse_gpt(fh)
+    except ValueError as exc:
+        bad(f"no usable GPT: {exc}")
+        return 1
+
+    print(f"\n{len(parts)} partition(s):")
+    for p in parts:
+        label = {
+            ESP_GUID: "EFI System",
+            BIOS_BOOT_GUID: "BIOS boot",
+            LINUX_LUKS_GUID: "Linux LUKS",
+            LINUX_FS_GUID: "Linux filesystem",
+        }.get(p["type"], p["type"])
+        info(f"{p['index']}. {label:<18} {human(p['size_bytes']):>9}  "
+             f"name={p['name'] or '<unnamed>'}")
+
+    esps = [p for p in parts if p["type"] == ESP_GUID]
+    bios_boot = [p for p in parts if p["type"] == BIOS_BOOT_GUID]
+
+    print()
+    if bootstrap_empty and not bios_boot:
+        info("MBR bootstrap area is empty and there is no BIOS boot partition: "
+             "this disk is UEFI-only, which is expected for NubiferOS.")
+    elif not bootstrap_empty:
+        info("MBR bootstrap area carries boot code.")
+
+    # ---- the ESP must be a real FAT partition ------------------------------
+    if not esps:
+        bad("no EFI System Partition — UEFI firmware has nothing to boot")
+        return 1
+    if len(esps) > 1:
+        notes.append(f"{len(esps)} partitions carry the ESP type GUID")
+
+    esp = esps[0]
+    try:
+        fat = Fat(fh, esp["first_lba"] * SECTOR)
+        ok(f"ESP is FAT{fat.bits} ({human(esp['size_bytes'])})")
+    except (ValueError, EOFError) as exc:
+        # This is the July 2026 signature: the ESP type GUID stamped onto a
+        # partition that actually holds something else entirely.
+        head = read_at(fh, esp["first_lba"] * SECTOR, 16)
+        if head.startswith(LUKS_MAGIC):
+            bad("the partition marked EFI System Partition is a LUKS container, "
+                "not FAT — firmware will find no bootloader")
+        else:
+            bad(f"the EFI System Partition is not a FAT filesystem: {exc}")
+        return 1
+
+    # ---- a bootloader must actually be on it -------------------------------
+    candidates = [
+        "EFI/BOOT/BOOTX64.EFI",
+        f"EFI/{bootloader_id.upper()[:8]}/GRUBX64.EFI",
+    ]
+    found = False
+    for cand in candidates:
+        size = fat.find(cand)
+        if size:
+            ok(f"bootloader present: {cand} ({human(size)})")
+            found = True
+    if not found:
+        bad("no bootloader on the ESP — nothing at EFI/BOOT/BOOTX64.EFI or "
+            f"EFI/{bootloader_id}/grubx64.efi. This is exactly the failure that "
+            "shipped unnoticed: the install completes and the disk cannot boot.")
+        listing = fat.listdir("EFI")
+        info(f"EFI/ contains: {', '.join(listing) if listing else '<empty>'}")
+
+    # ---- the encrypted root ------------------------------------------------
+    luks = []
+    for p in parts:
+        if p["type"] == ESP_GUID:
+            continue
+        try:
+            head = read_at(fh, p["first_lba"] * SECTOR, 8)
+        except EOFError:
+            continue
+        if head.startswith(LUKS_MAGIC):
+            luks.append((p, struct.unpack(">H", head[6:8])[0]))
+
+    if not luks:
+        bad("no LUKS container found — the install is not encrypted")
+    else:
+        for p, version in luks:
+            if version == 1:
+                ok(f"partition {p['index']} is LUKS1 ({human(p['size_bytes'])})"
+                   " — GRUB can read it")
+            else:
+                bad(f"partition {p['index']} is LUKS{version}; GRUB cannot read "
+                    "LUKS2, so this only boots if /boot is unencrypted "
+                    "(the TPM path)")
+
+    for n in notes:
+        info(f"note: {n}")
+
+    print("\n" + "=" * 60)
+    if failures:
+        print(f"NOT BOOTABLE — {len(failures)} problem(s)")
+        print("=" * 60)
+        return 1
+    print("BOOTABLE: ESP carries a bootloader and the root is LUKS1")
+    print("=" * 60)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Self-test
+#
+# A verifier nobody verifies is just a confident opinion. These build synthetic
+# disks with known verdicts and check that this script agrees, so the FAT
+# traversal and GPT parsing are exercised on every CI run rather than only when
+# someone happens to have an installed disk handy.
+# ---------------------------------------------------------------------------
+
+ESP_LBA = 2048
+ESP_SECTORS = 128 * 2048          # 128 MiB
+ROOT_LBA = ESP_LBA + ESP_SECTORS
+ROOT_SECTORS = 64 * 2048          # 64 MiB
+TOTAL_SECTORS = ROOT_LBA + ROOT_SECTORS + 2048
+
+
+def _gpt_entry(type_guid, first, last, name):
+    e = bytearray(128)
+    e[0:16] = uuid.UUID(type_guid).bytes_le
+    e[16:32] = uuid.uuid4().bytes_le
+    struct.pack_into("<QQ", e, 32, first, last)
+    encoded = name.encode("utf-16-le")[:72]
+    e[56:56 + len(encoded)] = encoded
+    return bytes(e)
+
+
+def _write_gpt(fh, entries):
+    # Protective MBR with a deliberately EMPTY bootstrap area, which is what a
+    # UEFI-only install leaves behind.
+    fh.seek(446)
+    fh.write(bytes([0x00, 0x00, 0x02, 0x00, 0xEE, 0xFF, 0xFF, 0xFF])
+             + struct.pack("<II", 1, TOTAL_SECTORS - 1))
+    fh.seek(510)
+    fh.write(b"\x55\xaa")
+
+    header = bytearray(92)
+    header[0:8] = b"EFI PART"
+    header[8:12] = struct.pack("<I", 0x00010000)
+    header[12:16] = struct.pack("<I", 92)
+    struct.pack_into("<QII", header, 72, 2, 128, 128)
+    fh.seek(SECTOR)
+    fh.write(bytes(header))
+
+    fh.seek(2 * SECTOR)
+    for e in entries:
+        fh.write(e)
+
+
+def _build_esp_image(path, with_bootloader):
+    """Format a FAT image with mtools and optionally drop a bootloader in."""
+    with open(path, "wb") as fh:
+        fh.truncate(ESP_SECTORS * SECTOR)
+    subprocess.run(["mformat", "-i", path, "-F", "-v", "NUBIFERESP", "::"],
+                   check=True, capture_output=True)
+    if not with_bootloader:
+        subprocess.run(["mmd", "-i", path, "::/EFI"], check=True, capture_output=True)
+        return
+    payload = path + ".payload"
+    with open(payload, "wb") as fh:
+        fh.write(b"MZ" + b"\x00" * 4094)   # stand-in for a real GRUB binary
+    for d in ("::/EFI", "::/EFI/BOOT"):
+        subprocess.run(["mmd", "-i", path, d], check=True, capture_output=True)
+    subprocess.run(["mcopy", "-i", path, payload, "::/EFI/BOOT/BOOTX64.EFI"],
+                   check=True, capture_output=True)
+
+
+def _make_disk(path, esp_payload, root_is_luks1, luks_as_esp=False):
+    with open(path, "wb") as fh:
+        fh.truncate(TOTAL_SECTORS * SECTOR)
+    with open(path, "r+b") as fh:
+        if luks_as_esp:
+            # The July 2026 shape: the ESP type GUID stamped on a LUKS volume.
+            fh.seek(ESP_LBA * SECTOR)
+            fh.write(b"LUKS\xba\xbe" + struct.pack(">H", 1))
+        elif esp_payload:
+            fh.seek(ESP_LBA * SECTOR)
+            with open(esp_payload, "rb") as src:
+                fh.write(src.read())
+        if root_is_luks1 is not None:
+            fh.seek(ROOT_LBA * SECTOR)
+            fh.write(b"LUKS\xba\xbe" + struct.pack(">H", 1 if root_is_luks1 else 2))
+        _write_gpt(fh, [
+            _gpt_entry(ESP_GUID, ESP_LBA, ESP_LBA + ESP_SECTORS - 1,
+                       "root" if luks_as_esp else "EFI system partition"),
+            _gpt_entry(LINUX_LUKS_GUID, ROOT_LBA, ROOT_LBA + ROOT_SECTORS - 1, "root"),
+        ])
+
+
+def _verdict(path, bootloader_id="nubiferos"):
+    """Run inspect() on a disk, isolating the module-level result lists."""
+    del failures[:]
+    del notes[:]
+    with open(path, "rb") as fh:
+        return inspect(fh, bootloader_id)
+
+
+def selftest():
+    if not shutil.which("mformat"):
+        print("ERROR: selftest needs mtools (mformat/mmd/mcopy)", file=sys.stderr)
+        return 2
+
+    tmp = tempfile.mkdtemp(prefix="nubifer-verify-selftest-")
+    results = []
+    try:
+        good_esp = os.path.join(tmp, "esp-good.img")
+        bare_esp = os.path.join(tmp, "esp-bare.img")
+        _build_esp_image(good_esp, with_bootloader=True)
+        _build_esp_image(bare_esp, with_bootloader=False)
+
+        cases = []
+
+        bootable = os.path.join(tmp, "bootable.img")
+        _make_disk(bootable, good_esp, root_is_luks1=True)
+        cases.append(("a complete UEFI install is BOOTABLE", bootable, 0))
+
+        no_loader = os.path.join(tmp, "no-bootloader.img")
+        _make_disk(no_loader, bare_esp, root_is_luks1=True)
+        cases.append(("a FAT ESP with no bootloader is NOT bootable", no_loader, 1))
+
+        luks_esp = os.path.join(tmp, "luks-as-esp.img")
+        _make_disk(luks_esp, None, root_is_luks1=True, luks_as_esp=True)
+        cases.append(("LUKS carrying the ESP type GUID is NOT bootable "
+                      "(the July 2026 shape)", luks_esp, 1))
+
+        luks2 = os.path.join(tmp, "luks2-root.img")
+        _make_disk(luks2, good_esp, root_is_luks1=False)
+        cases.append(("a LUKS2 root is NOT bootable by GRUB", luks2, 1))
+
+        blank = os.path.join(tmp, "blank.img")
+        with open(blank, "wb") as fh:
+            fh.truncate(TOTAL_SECTORS * SECTOR)
+        cases.append(("an unpartitioned disk is NOT bootable", blank, 1))
+
+        for label, path, expected in cases:
+            print(f"\n--- selftest: {label} ---")
+            actual = _verdict(path)
+            results.append((label, expected, actual))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    print("\n" + "=" * 60)
+    print("Self-test summary")
+    print("=" * 60)
+    failed = 0
+    for label, expected, actual in results:
+        if expected == actual:
+            print(f"✓ {label}")
+        else:
+            print(f"✗ {label} (expected exit {expected}, got {actual})")
+            failed += 1
+    print("=" * 60)
+    if failed:
+        print(f"SELFTEST FAILED: {failed}/{len(results)} case(s) disagreed")
+        return 1
+    print(f"SELFTEST PASSED: {len(results)}/{len(results)} verdicts correct")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Verify an installed NubiferOS disk is bootable")
+    ap.add_argument("disk", nargs="?", help="raw image, block device, or qcow2")
+    ap.add_argument("--bootloader-id", default="nubiferos",
+                    help="efiBootloaderId from bootloader.conf (default: nubiferos)")
+    ap.add_argument("--selftest", action="store_true",
+                    help="check this script against synthetic disks of known verdict")
+    args = ap.parse_args()
+
+    if args.selftest:
+        return selftest()
+    if not args.disk:
+        ap.error("a disk is required (or pass --selftest)")
+
+    if not os.path.exists(args.disk):
+        print(f"ERROR: no such disk: {args.disk}", file=sys.stderr)
+        return 2
+
+    cleanup = []
+    try:
+        path = to_raw(args.disk, cleanup)
+        with open(path, "rb") as fh:
+            return inspect(fh, args.bootloader_id)
+    except (EOFError, ValueError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        for d in cleanup:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
