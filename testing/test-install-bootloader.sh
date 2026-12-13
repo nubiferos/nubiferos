@@ -28,24 +28,45 @@
 # partition, this flips and forces a deliberate decision about firmware
 # support instead of a silent return to broken installs.
 #
+# grub-install REFUSES to touch an encrypted disk unless GRUB_ENABLE_CRYPTODISK=y
+# is set in /etc/default/grub, and it reads that from its own compiled-in
+# sysconfdir, not from the target. In a real install the sequence handles this:
+# scripts/calamares-prepare-bootloader.sh runs in the chroot (step 8) and sets
+# the flag in the TARGET's /etc/default/grub before the bootloader module runs.
+#
+# To reproduce that faithfully without a full chroot, this re-executes itself in
+# a private mount namespace and bind-mounts a scratch /etc/default/grub over the
+# host's, then runs the project's OWN prepare-bootloader script against it. The
+# host's file is never modified — the bind is visible only inside the namespace.
+# That also means this test covers the real interaction between the two project
+# scripts, not just grub-install in isolation.
+#
 # Scope, stated honestly: this does NOT run Calamares, so it cannot catch bugs
-# in Calamares' own module sequencing. It tests the configs, the layout, and
-# GRUB — which is where the defect was. A genuinely end-to-end check needs an
-# unattended Calamares configuration (issue #12). Embedding of the cryptodisk
-# modules is also not asserted, because grub-install takes that setting from
-# the host's /etc/default/grub rather than the target's.
+# in Calamares' own module sequencing. It tests the configs, the layout, the
+# prepare-bootloader script and GRUB — which is where the defect was. A
+# genuinely end-to-end check needs an unattended Calamares configuration
+# (issue #12).
 #
 # Usage: test-install-bootloader.sh [repo-root]
-# Needs: root (loop devices, cryptsetup, mounts), sgdisk, cryptsetup,
+# Needs: root (loop devices, cryptsetup, mounts), unshare, sgdisk, cryptsetup,
 #        mkfs.vfat, grub-install with the x86_64-efi and i386-pc platforms.
 #
 # Exit codes: 0 all assertions held, 1 an assertion failed, 2 setup error
 
 set -u
 
+# Re-exec in a private mount namespace so the /etc/default/grub bind mount
+# below cannot leak to the host. Everything after this point is namespaced.
+if [ -z "${NUBIFER_BOOTLOADER_TEST_NS:-}" ]; then
+    command -v unshare > /dev/null || { echo "ERROR: unshare not installed (util-linux)"; exit 2; }
+    export NUBIFER_BOOTLOADER_TEST_NS=1
+    exec unshare --mount --propagation private -- bash "${BASH_SOURCE[0]}" "$@"
+fi
+
 REPO="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 BOOTLOADER_CONF="$REPO/installer/calamares/modules/bootloader.conf"
 PARTITION_CONF="$REPO/installer/calamares/modules/partition.conf"
+PREPARE_BOOTLOADER="$REPO/scripts/calamares-prepare-bootloader.sh"
 
 # A scratch passphrase for a throwaway container. Not a credential.
 LUKS_PASS="nubiferos-install-test-passphrase"
@@ -57,6 +78,7 @@ fail() { echo "✗ $*"; FAIL=1; }
 [ "$(id -u)" = "0" ] || { echo "ERROR: must run as root (loop devices, cryptsetup, mounts)"; exit 2; }
 [ -f "$BOOTLOADER_CONF" ] || { echo "ERROR: not found: $BOOTLOADER_CONF"; exit 2; }
 [ -f "$PARTITION_CONF" ]  || { echo "ERROR: not found: $PARTITION_CONF"; exit 2; }
+[ -f "$PREPARE_BOOTLOADER" ] || { echo "ERROR: not found: $PREPARE_BOOTLOADER"; exit 2; }
 
 for cmd in sgdisk cryptsetup mkfs.vfat mkfs.ext4 grub-install losetup truncate; do
     command -v "$cmd" > /dev/null || { echo "ERROR: $cmd not installed"; exit 2; }
@@ -117,6 +139,7 @@ ROOT_MNT="$WORK/root"
 
 cleanup() {
     set +u
+    mountpoint -q /etc/default/grub 2>/dev/null && umount /etc/default/grub
     mountpoint -q "$ESP_MNT"  2>/dev/null && umount "$ESP_MNT"
     mountpoint -q "$ROOT_MNT" 2>/dev/null && umount "$ROOT_MNT"
     [ -e "/dev/mapper/$MAPPER" ] && cryptsetup close "$MAPPER" 2>/dev/null
@@ -186,6 +209,35 @@ expand() {
 mapfile -t EFI_ARGV < <(expand "${EFI_OPTS[@]}")
 mapfile -t PC_ARGV  < <(expand "${PC_OPTS[@]}")
 
+# ---- Run the project's own prepare-bootloader step -------------------------
+# This is sequence step 8 (shellprocess@prepare-bootloader). It sets
+# GRUB_ENABLE_CRYPTODISK=y, without which grub-install refuses an encrypted
+# disk outright. The bind mount keeps this inside our namespace.
+echo ""
+echo "--- calamares-prepare-bootloader.sh (sequence step 8) ---"
+SCRATCH_GRUB_DEFAULT="$WORK/default-grub"
+if [ -f /etc/default/grub ]; then
+    cp /etc/default/grub "$SCRATCH_GRUB_DEFAULT"
+else
+    : > "$SCRATCH_GRUB_DEFAULT"
+fi
+touch /etc/default/grub 2>/dev/null || { mkdir -p /etc/default && : > /etc/default/grub; }
+mount --bind "$SCRATCH_GRUB_DEFAULT" /etc/default/grub || {
+    echo "ERROR: could not bind-mount a scratch /etc/default/grub"; exit 2; }
+
+bash "$PREPARE_BOOTLOADER" > "$WORK/prepare.log" 2>&1
+prepare_rc=$?
+if [ "$prepare_rc" != 0 ]; then
+    fail "calamares-prepare-bootloader.sh exited $prepare_rc"
+    sed 's/^/    /' "$WORK/prepare.log" | tail -10
+fi
+if grep -q '^GRUB_ENABLE_CRYPTODISK=y' /etc/default/grub; then
+    pass "prepare-bootloader set GRUB_ENABLE_CRYPTODISK=y"
+else
+    fail "GRUB_ENABLE_CRYPTODISK=y not set — grub-install will refuse the encrypted disk"
+    sed 's/^/    /' /etc/default/grub | tail -10
+fi
+
 # ---- Assertion 2: the EFI path works --------------------------------------
 echo ""
 echo "--- grub-install, EFI option set ---"
@@ -220,10 +272,16 @@ if grub-install "${PC_ARGV[@]}" --boot-directory="$ROOT_MNT/boot" "$LOOP" \
     partition. That contradicts the UEFI-only policy this test enforces. If an
     ef02 BIOS boot partition was deliberately added, update partition.conf,
     CLAUDE.md's firmware section, and this assertion together."
+elif grep -qiE 'bios boot partition|embed|core\.img|no space' "$pc_log"; then
+    pass "grub-install refused the BIOS path for the expected reason"
+    echo "    reason: $(grep -iEm1 'bios boot partition|embed|core\.img|no space' "$pc_log")"
 else
-    reason=$(grep -iEm1 'bios boot partition|embed|no space' "$pc_log" || tail -1 "$pc_log")
-    pass "grub-install correctly refused the BIOS path"
-    echo "    reason: ${reason:-<no message captured>}"
+    # It failed, but not because of the missing ef02 partition. Treating that
+    # as a pass is how a test quietly stops testing anything.
+    fail "grub-install failed on the BIOS path, but NOT for the expected reason.
+    This assertion only means something if the failure is about the missing
+    BIOS boot partition; any other error makes it a vacuous pass."
+    sed 's/^/    /' "$pc_log" | tail -10
 fi
 
 echo ""
