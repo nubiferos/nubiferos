@@ -43,7 +43,8 @@ jobs:
           # Discover and run every stdlib unittest suite under components/*/tests.
           # All suites are offline and dependency-free (stdlib only, no pip installs).
           # Skipped: components whose tests need third-party frameworks.
-          #   - nubifer-cli: pytest/typer/hypothesis suite, not stdlib-runnable
+          #   - nubifer-cli: pytest/typer/hypothesis suite — covered by the
+          #     dedicated nubifer-cli-tests job below, not skipped outright
           SKIP="components/nubifer-cli"
           FAIL=0
           RAN=0
@@ -104,3 +105,30 @@ jobs:
             grub-efi-amd64-bin grub-pc-bin grub2-common
           sudo modprobe dm-crypt || true
           sudo bash testing/test-install-bootloader.sh
+
+  nubifer-cli-tests:
+    name: nubifer-cli (pytest + hypothesis)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"   # matches Debian bookworm target
+
+      # This suite needs typer/rich/pyyaml/hypothesis, so it cannot join the
+      # stdlib-only job above. It was skipped by name there and could not run
+      # locally either (no hypothesis), meaning the unified CLI's 29 tests
+      # executed nowhere. Declared deps come from the component's own
+      # pyproject.toml [dev] extra, so this cannot drift from the package.
+      - name: Install nubifer-cli with dev extras
+        working-directory: components/nubifer-cli
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev]'
+
+      - name: pytest
+        working-directory: components/nubifer-cli
+        run: python -m pytest tests -q
