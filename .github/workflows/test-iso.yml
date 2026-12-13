@@ -71,6 +71,10 @@ jobs:
     steps:
     - name: Checkout code
       uses: actions/checkout@v5
+      with:
+        # verify-iso-contents.sh compares shipped files against the commit the
+        # ISO was built from, so the full history has to be present.
+        fetch-depth: 0
 
     - name: Install test dependencies
       run: |
@@ -150,6 +154,25 @@ jobs:
                testing/test-iso-pytest.py::TestSquashfsContents \
                testing/test-iso-pytest.py::TestISOMetadata \
                -v -s --tb=short --junitxml=test-results.xml
+
+    # Added July 2026 to catch ISOs whose contents silently diverged from
+    # source — dev scaffolding overwriting installer configs and dropping the
+    # TPM stack, and a read-only-bypass fix that landed after a nightly build.
+    # It was never wired into a workflow and sat unused for five months.
+    # Ordered before the boot test: if the ISO does not contain what source
+    # says, what it boots into is beside the point.
+    - name: Verify ISO contents match source at the built commit
+      run: |
+        COMMIT="${{ steps.find_iso.outputs.commit_sha }}"
+        ISO="output/${{ steps.find_iso.outputs.iso_file }}"
+
+        if [ "$COMMIT" = "unknown" ] || [ -z "$COMMIT" ]; then
+          echo "::error::ISO resolved without a build commit, so its contents" \
+               "cannot be verified against source. Refusing to call it tested."
+          exit 1
+        fi
+
+        bash testing/verify-iso-contents.sh "$ISO" "$COMMIT" origin/trunk
 
     - name: Boot test in QEMU
       id: boot_test
