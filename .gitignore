@@ -65,3 +65,13 @@ bfg-*.jar.*
 # workspace-manager wrappers invoke the distro-packaged /usr/bin/aws.
 # Re-fetch from Amazon if a bundled copy is ever genuinely needed.
 components/workspace-manager/aws/
+
+# Extracted/generated test artifacts. The kernel+initrd pulled out of an ISO
+# for -kernel/-initrd debugging, firmware variable stores, scratch disks and
+# serial captures are all regenerated on demand — never commit them.
+testing/qemu/*.img
+testing/qemu/vmlinuz
+testing/**/OVMF_VARS*.fd
+testing/**/*.qcow2
+testing/**/*.iso
+testing/**/serial*.log
