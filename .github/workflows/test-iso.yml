@@ -38,7 +38,7 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y squashfs-tools xorriso genisoimage python3-pip \
-          qemu-system-x86 qemu-utils
+          qemu-system-x86 qemu-utils ovmf
         pip3 install pytest
         # KVM is available on GitHub-hosted Linux runners
         sudo chmod 666 /dev/kvm 2>/dev/null || true

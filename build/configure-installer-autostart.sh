@@ -131,6 +131,36 @@ if [ -d "${CHROOT_DIR}/home/${BOOT_USER}" ]; then
     cat > "${CHROOT_DIR}/home/${BOOT_USER}/.xinitrc" << 'EOF'
 #!/bin/bash
 # Start Calamares installer
+
+# NubiferOS is UEFI-only. bootloader.conf installs GRUB with
+# --target=x86_64-efi, and partition.conf lays out GPT with an ESP but no
+# BIOS boot partition (type ef02). Booted in legacy BIOS/CSM mode, Calamares
+# silently takes its grubPCInstallOptions (i386-pc) fallback, where
+# grub-install cannot embed core.img on a GPT disk with no ef02 partition.
+# The install then runs to completion and leaves an UNBOOTABLE disk with a
+# zeroed MBR. Refuse up front with an explanation instead.
+if [ ! -d /sys/firmware/efi ]; then
+    MSG="NubiferOS requires UEFI firmware.
+
+This machine booted in legacy BIOS (CSM) mode, which NubiferOS does not
+support. Installing would appear to succeed but leave the disk unbootable.
+
+To continue: reboot, enter firmware setup, disable Legacy Boot / CSM,
+enable UEFI, then start the installer again."
+
+    # Serial/console first, so automated boot tests capture the reason even
+    # with no display attached.
+    echo "NUBIFER-BOOT-TEST: firmware-unsupported-bios" | sudo tee /dev/console > /dev/null 2>&1 || true
+    printf '%s\n' "$MSG" | sudo tee /dev/console > /dev/null 2>&1 || true
+    printf '%s\n' "$MSG" >&2
+
+    if command -v xmessage > /dev/null 2>&1; then
+        xmessage -center "$MSG" > /dev/null 2>&1
+    fi
+    # Hold the session open rather than exiting into a startx respawn loop.
+    sleep infinity
+fi
+
 exec sudo calamares -d
 EOF
     chmod +x "${CHROOT_DIR}/home/${BOOT_USER}/.xinitrc"

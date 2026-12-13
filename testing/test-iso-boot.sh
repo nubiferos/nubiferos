@@ -10,6 +10,13 @@
 #     the display is alive (non-blank, changing) — weaker, but catches
 #     "ISO doesn't boot at all".
 #
+# Boots UEFI (OVMF), matching how NubiferOS is installed: bootloader.conf
+# uses --target=x86_64-efi and partition.conf declares no BIOS boot partition,
+# so a legacy-BIOS boot takes Calamares' i386-pc fallback and produces an
+# unbootable disk. The ISO is hybrid (-eltorito-alt-boot -e boot/grub/efi.img),
+# so it boots either way — which is exactly why testing under SeaBIOS passed
+# for months while real installs ended with no bootloader.
+#
 # Usage: test-iso-boot.sh <path-to-iso> [artifacts-dir]
 # Env:   BOOT_TIMEOUT (seconds, default 420 KVM / 900 TCG), QEMU_RAM (MB)
 #
@@ -24,15 +31,34 @@ QEMU_RAM="${QEMU_RAM:-4096}"
 [ -f "$ISO_PATH" ] || { echo "ERROR: ISO not found: $ISO_PATH"; exit 2; }
 command -v qemu-system-x86_64 > /dev/null || { echo "ERROR: qemu-system-x86_64 not installed"; exit 2; }
 
+# UEFI firmware. Package layouts differ (4M split vs legacy names), so probe
+# for a matching CODE/VARS pair instead of hardcoding one path.
+OVMF_CODE=""; OVMF_VARS_SRC=""
+for pair in \
+    "/usr/share/OVMF/OVMF_CODE_4M.fd:/usr/share/OVMF/OVMF_VARS_4M.fd" \
+    "/usr/share/OVMF/OVMF_CODE.fd:/usr/share/OVMF/OVMF_VARS.fd" \
+    "/usr/share/edk2/x64/OVMF_CODE.4m.fd:/usr/share/edk2/x64/OVMF_VARS.4m.fd" \
+    "/usr/share/edk2/x64/OVMF_CODE.fd:/usr/share/edk2/x64/OVMF_VARS.fd"; do
+    c="${pair%%:*}"; v="${pair##*:}"
+    if [ -f "$c" ] && [ -f "$v" ]; then OVMF_CODE="$c"; OVMF_VARS_SRC="$v"; break; fi
+done
+if [ -z "$OVMF_CODE" ]; then
+    echo "ERROR: OVMF (UEFI firmware) not found — install the 'ovmf' package."
+    exit 2
+fi
+echo "UEFI firmware: $OVMF_CODE"
+
 mkdir -p "$ART_DIR"
 SERIAL_LOG="$ART_DIR/serial.log"
 QMP_SOCK="$ART_DIR/qmp.sock"
 EVENTS_SOCK="$ART_DIR/qmp-events.sock"
 EVENTS_LOG="$ART_DIR/events.log"
 TARGET_DISK="$ART_DIR/target.qcow2"
+OVMF_VARS="$ART_DIR/OVMF_VARS.fd"
 : > "$SERIAL_LOG"
 : > "$EVENTS_LOG"
 rm -f "$QMP_SOCK" "$EVENTS_SOCK"
+cp "$OVMF_VARS_SRC" "$OVMF_VARS"
 
 # KVM if available (CI runners have it), otherwise emulation with a longer timeout
 if [ -w /dev/kvm ]; then
@@ -86,6 +112,9 @@ fi
 qemu-system-x86_64 \
     $ACCEL_ARGS \
     -m "$QEMU_RAM" -smp 2 \
+    -machine q35 \
+    -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
+    -drive if=pflash,format=raw,unit=1,file="$OVMF_VARS" \
     -cdrom "$ISO_PATH" -boot d \
     -drive file="$TARGET_DISK",format=qcow2,if=virtio \
     -display none -vga std \
@@ -184,6 +213,15 @@ while [ "$ELAPSED" -lt "$BOOT_TIMEOUT" ]; do
             break
         fi
         if grep -q "NUBIFER-BOOT-TEST: FAIL" "$SERIAL_LOG"; then
+            RESULT="fail"
+            break
+        fi
+        # The live session refuses to install on legacy BIOS. Report that
+        # directly instead of burning the full timeout waiting for a
+        # calamares-running marker that will never arrive.
+        if grep -q "NUBIFER-BOOT-TEST: firmware-unsupported-bios" "$SERIAL_LOG"; then
+            echo "ERROR: guest booted in legacy BIOS mode — NubiferOS is UEFI-only."
+            echo "       The harness must supply OVMF firmware (-drive if=pflash,...)."
             RESULT="fail"
             break
         fi

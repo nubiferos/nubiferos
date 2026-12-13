@@ -18,6 +18,13 @@
 #   testing/launch-vm.sh --tpm           # emulated TPM 2.0 (needs swtpm)
 #   testing/launch-vm.sh --vbox          # use VirtualBox instead of QEMU
 #
+# Boots UEFI (OVMF), not legacy BIOS. This is NOT cosmetic: bootloader.conf
+# installs GRUB with --target=x86_64-efi, and partition.conf lays out GPT with
+# an ESP but no BIOS boot partition (type ef02). Under SeaBIOS, Calamares falls
+# back to grubPCInstallOptions (i386-pc), which cannot embed core.img on a GPT
+# disk with no ef02 partition — grub-install fails and the install completes
+# with an unbootable disk (zeroed MBR boot code). NubiferOS is UEFI-only.
+#
 # Flags: --name N  --mem MB  --cpus N  --disk-gb N
 set -euo pipefail
 
@@ -93,7 +100,8 @@ if [ "$USE_VBOX" = 1 ]; then
     [ "$FRESH" = 1 ] && rm -f "$VDISK"
     VBoxManage createvm --name "$VM_NAME" --ostype Debian_64 --register >/dev/null
     VBoxManage modifyvm "$VM_NAME" --memory "$MEM" --cpus "$CPUS" --vram 128 \
-        --graphicscontroller vmsvga --nic1 nat --audio-driver none >/dev/null
+        --graphicscontroller vmsvga --nic1 nat --audio-driver none \
+        --firmware efi >/dev/null
     [ "$WANT_TPM" = 1 ] && VBoxManage modifyvm "$VM_NAME" --tpm-type 2.0 >/dev/null 2>&1 || true
     [ -f "$VDISK" ] || VBoxManage createmedium disk --filename "$VDISK" --size $((DISK_GB*1024)) >/dev/null
     VBoxManage storagectl "$VM_NAME" --name SATA --add sata --controller IntelAhci >/dev/null
@@ -114,8 +122,35 @@ command -v qemu-system-x86_64 >/dev/null || { echo "ERROR: qemu-system-x86_64 no
 
 ACCEL=(); [ -w /dev/kvm ] && ACCEL=(-enable-kvm -cpu host) || { echo "note: no KVM, using slow emulation"; ACCEL=(-cpu max); }
 
+# ---- UEFI firmware (OVMF) --------------------------------------------------
+# Each VM needs its own writable copy of the VARS store; the CODE half stays
+# read-only and shared. Package layouts differ (4M split vs legacy names), so
+# probe for a matching CODE/VARS pair rather than hardcoding one path.
+OVMF_CODE=""; OVMF_VARS_SRC=""
+for pair in \
+    "/usr/share/OVMF/OVMF_CODE_4M.fd:/usr/share/OVMF/OVMF_VARS_4M.fd" \
+    "/usr/share/OVMF/OVMF_CODE.fd:/usr/share/OVMF/OVMF_VARS.fd" \
+    "/usr/share/edk2/x64/OVMF_CODE.4m.fd:/usr/share/edk2/x64/OVMF_VARS.4m.fd" \
+    "/usr/share/edk2/x64/OVMF_CODE.fd:/usr/share/edk2/x64/OVMF_VARS.fd"; do
+    c="${pair%%:*}"; v="${pair##*:}"
+    if [ -f "$c" ] && [ -f "$v" ]; then OVMF_CODE="$c"; OVMF_VARS_SRC="$v"; break; fi
+done
+if [ -z "$OVMF_CODE" ]; then
+    echo "ERROR: OVMF (UEFI firmware) not found — NubiferOS installs are UEFI-only."
+    echo "       Install it with: sudo apt install ovmf"
+    exit 2
+fi
+OVMF_VARS="$CACHE/${VM_NAME}-OVMF_VARS.fd"
+# --fresh wipes the disk, so the NVRAM boot entries that referenced it are
+# stale too; rebuild the VARS store alongside the disk.
+[ "$FRESH" = 1 ] && rm -f "$OVMF_VARS"
+[ -f "$OVMF_VARS" ] || cp "$OVMF_VARS_SRC" "$OVMF_VARS"
+
 QEMU_ARGS=(
     "${ACCEL[@]}" -m "$MEM" -smp "$CPUS" -name "$VM_NAME"
+    -machine q35
+    -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE"
+    -drive if=pflash,format=raw,unit=1,file="$OVMF_VARS"
     -drive file="$DISK_QCOW",format=qcow2,if=virtio
     # User-mode NAT networking — the NubiferOS install fetches packages from
     # Debian mirrors during Calamares (the ISO ships a cleaned apt cache), so
@@ -150,6 +185,7 @@ else
 fi
 
 echo "  ISO:  ${ISO:-<none, booting installed disk>}"
+echo "  Firmware: UEFI ($OVMF_CODE)"
 echo "  Disk: $DISK_QCOW (${DISK_GB}G, persistent)"
 echo "  Serial log: $SERIAL"
 echo ""
