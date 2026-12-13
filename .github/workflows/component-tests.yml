@@ -99,6 +99,31 @@ jobs:
       # declared layout (GPT + ESP + LUKS1, no ef02) and runs the project's own
       # grub-install option sets against it, asserting the EFI path works and
       # the BIOS path cannot. No ISO needed, so it runs on every push.
+      # build/setup-calamares-minimal.sh overwrites the curated
+      # installer/calamares/ configs. It ran in CI before every build for
+      # months, shipping ISOs with wrong branding, a weakened users.conf and
+      # no TPM/clevis packages, until it was removed in 41a40d2. CLAUDE.md says
+      # never re-add it; this makes that enforceable rather than advisory.
+      - name: No config-clobbering scaffolding in CI
+        run: |
+          # Match an INVOCATION (a path-qualified reference), not a bare
+          # mention — otherwise this step matches its own source and fails
+          # itself. Comment lines are excluded so the note in build-iso.yml
+          # explaining why the script must not run is still allowed.
+          HITS=$(grep -rnE '(build|installer/scripts)/(setup-calamares-minimal|fix-calamares-issues)\.sh' \
+                   .github/workflows/ --include='*.yml' --include='*.yaml' \
+                 | grep -vE '^[^:]+:[0-9]+: *#' || true)
+
+          if [ -n "$HITS" ]; then
+            echo "$HITS"
+            echo "::error::Config-clobbering scaffolding is invoked from a" \
+                 "workflow. These scripts overwrite installer/calamares/ and" \
+                 "already shipped broken ISOs for months (fixed in 41a40d2)." \
+                 "See the ISO Build Policy in CLAUDE.md."
+            exit 1
+          fi
+          echo "✓ no config-clobbering scaffolding invoked from CI"
+
       # The installed-disk verifier checks its own verdicts against synthetic
       # disks of known outcome, including the exact July 2026 failure shape
       # (a LUKS volume wearing the ESP type GUID). A verifier nobody verifies
