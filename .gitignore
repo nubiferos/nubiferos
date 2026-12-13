@@ -54,3 +54,14 @@ packaging/nubifer-ai/opt/
 # Python bytecode (global)
 __pycache__/
 *.pyc
+
+# Developer tooling, not source. BFG Repo-Cleaner was committed (twice) during
+# a past history rewrite; download it on demand instead.
+bfg-*.jar
+bfg-*.jar.*
+
+# Unpacked upstream AWS CLI v2 bundle. Swept in by accident alongside a
+# gitignore edit (49db03e, Nov 2025) and referenced nowhere: the
+# workspace-manager wrappers invoke the distro-packaged /usr/bin/aws.
+# Re-fetch from Amazon if a bundled copy is ever genuinely needed.
+components/workspace-manager/aws/
