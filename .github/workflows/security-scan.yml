@@ -20,13 +20,34 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v5
       
-    # continue-on-error was set here, so a leaked secret could not fail this
-    # workflow. gitleaks has concluded success on every recent run, so making
-    # it authoritative changes nothing except that findings now matter.
+    # gitleaks-action@v3 requires a paid licence for organisation repos and
+    # errors out with "missing gitleaks license" without one, so this step had
+    # never actually scanned anything. continue-on-error: true was hiding a
+    # licence error, not a clean result — and under continue-on-error the step
+    # conclusion still reads "success", with the real result only in `outcome`,
+    # which is easy to misread as passing.
+    #
+    # The gitleaks CLI is open source and needs no licence, so run the released
+    # binary directly against the repo's own ruleset.
     - name: Run gitleaks (secret detection)
-      uses: gitleaks/gitleaks-action@v3
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GITLEAKS_VERSION: 8.30.1
+      run: |
+        set -o pipefail
+        curl -sSfL \
+          "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+          | tar -xz gitleaks
+        ./gitleaks version
+
+        # Scans the working tree, not full history. A secret in history stays
+        # leaked and deserves its own audit and rotation, but no commit can fix
+        # it, so gating every future build on one would just pin CI red. This
+        # gates what is committed now.
+        ./gitleaks dir . \
+          --config security/gitleaks.toml \
+          --redact \
+          --no-banner \
+          --exit-code 1
       
     - name: Install shellcheck
       run: sudo apt-get install -y shellcheck

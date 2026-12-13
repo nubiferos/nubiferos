@@ -96,6 +96,63 @@ schedules with `gh workflow enable`.
 
 ---
 
+### ✅ RESOLVED: Security Monitor Went Silent Exactly When Something Was Wrong
+**Status**: FIXED
+**Fixed**: 2026-12-13
+**Commit**: 3466dcf
+
+**Issue**: `nubifer-security-monitor.service` (shipped in nubifer-security)
+produced no status at all whenever it detected an issue. The dashboard and GUI
+warning read empty counts, so a machine with LUKS disabled or no TPM looked
+indistinguishable from a healthy one.
+
+**Cause**: `generate_report()` counted with `[ -n "$x" ] && ((n++))` under
+`set -e`. `((n++))` returns status 1 when `n` is 0, so the first issue ever
+counted failed the `&&` list and aborted the function — before it wrote
+CRITICAL_ISSUES and WARNINGS to the status file. The monitor therefore worked
+only while there was nothing to report.
+
+Reproduced both directions with stubbed checks: on trunk, one warning gives
+rc=1 and an empty status file; after the fix, rc=0 and all three lines written.
+(A first attempt to reproduce it wrongly called the function as
+`generate_report || true`, which suppresses `set -e` for the whole function
+body and hid the very bug under test.)
+
+A second defect in the same function: the secure-boot test used
+`[ "$sb_warn" != *"ℹ️"* ]`, a literal string comparison inside `[ ]` rather
+than a glob match, so informational secure-boot output was counted as a
+warning. Fixed with `[[ ]]`.
+
+**Why it went unnoticed**: shellcheck would have caught the glob comparison,
+but the Security Scan workflow could not fail — see below.
+
+---
+
+### ✅ RESOLVED: Security Scan Could Not Fail
+**Status**: FIXED
+**Fixed**: 2026-12-13
+**Commit**: 3466dcf
+
+**Issue**: Every step in `security-scan.yml` was incapable of failing, so a
+green Security Scan meant nothing.
+
+- gitleaks had `continue-on-error: true` — a leaked secret could not fail it.
+- The shellcheck step counted with `((WARNINGS++))` inside a
+  `find | while read` subshell, discarding every increment, and nothing
+  examined the count regardless.
+- The credential-pattern step computed `FOUND=1` and never used it.
+
+**Fix**: gitleaks is authoritative (it had been concluding success anyway);
+shellcheck fails on error-severity findings; the credential check exits
+non-zero on a match. Two credential patterns had to be corrected first —
+one matched boto3 keyword arguments bound to variables, and one matched the
+workflow's own pattern list.
+
+**Related**: making shellcheck authoritative surfaced four real bugs, listed in
+commit 3466dcf — including the security monitor above.
+
+---
+
 ### 🟢 LOW: Legacy v1.x Git Tags
 **Status**: KNOWN
 **Priority**: Low (cosmetic, no functional impact)
