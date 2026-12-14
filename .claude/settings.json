@@ -12,7 +12,14 @@
       "Bash(truncate:*)",
       "Bash(python3:*)",
       "Bash(bash testing/run-gate.sh)",
-      "Bash(bash testing/run-component-tests.sh)"
+      "Bash(bash testing/run-component-tests.sh)",
+      "Bash(git symbolic-ref:*)",
+      "Bash(git rev-parse:*)",
+      "Bash(git merge-base:*)",
+      "Bash(git diff:*)",
+      "Bash(git show:*)",
+      "Bash(git cat-file:*)",
+      "Bash(git ls-files:*)"
     ]
   }
 }
