@@ -9,13 +9,10 @@
 # spends nothing and can be run as often as you like.
 #
 # WHY THESE ARE STAGES AND NOT ONE COMMAND. `test_command` is a single string. This repo's
-# verification is several things with different prerequisites. Collapsing them loses the
-# distinction between "failed" and "could not run", and that distinction is the whole
-# point — a check reported green without running is indistinguishable from a passing one.
-#
-# Checks needing a built ISO live in `verify_iso.yaml`, NOT here. A pipeline whose
-# preflight always blocks is a pipeline nobody can run, so bundling them would mean the
-# two checks that work today never ran either.
+# verification is several things with different prerequisites: two run anywhere, one needs
+# a built ISO. Collapsing them loses the distinction between "failed" and "could not run",
+# and that distinction is the whole point — a check reported green without running is
+# indistinguishable from a passing one.
 
 version: 1
 name: verify
@@ -23,7 +20,7 @@ name: verify
 budget:
   max_model_calls: 1        # nothing here is metered; the loader requires at least 1
 
-description: Local checks that run ANYWHERE — component suites and disk verdicts
+description: Local checks the hub cannot run — component suites, disk verdicts, ISO boot
 
 stages:
   # Runs anywhere. The behavioural suite over components/*/tests.
@@ -37,3 +34,14 @@ stages:
     kind: deterministic
     command: "python3 testing/verify-installed-disk.py --selftest"
     requires_green: [components]
+
+  # Does NOT run anywhere: it needs a built ISO. `requires` is the important line — with
+  # no ISO this stage FAILS and stops the run, rather than being quietly skipped. A
+  # bootability check that did not run must never be recorded as a passing boot.
+  #
+  # Build one first (`make iso`), then this stage has something to assert against.
+  - id: iso_boot
+    kind: deterministic
+    command: "bash testing/test-iso-boot.sh"
+    requires: ["build/*.iso"]
+    requires_green: [disk_selftest]
