@@ -28,16 +28,24 @@ except ImportError:
             return pytest.mark.skip(reason="hypothesis not installed")(f)
         return decorator
     settings = lambda *args, **kwargs: lambda f: f
-    class st:
-        @staticmethod
-        def text(*args, **kwargs):
-            return None
-        @staticmethod
-        def lists(*args, **kwargs):
-            return None
-        @staticmethod
-        def sampled_from(*args, **kwargs):
-            return None
+    # A stub that answers ANY strategy name.
+    #
+    # Each of these files previously enumerated only the strategies it
+    # happened to use, so the stub silently went stale: test_sbom_properties
+    # used st.tuples while its stub provided only text and lists, and on a
+    # machine without hypothesis that raised
+    # "AttributeError: type object 'st' has no attribute 'tuples'" at COLLECTION
+    # time — taking the whole pytest run down rather than skipping, which is the
+    # one thing this fallback exists to prevent. Answering any attribute cannot
+    # go stale as the tests grow.
+    #
+    # The values are never used: @given is replaced by a skip marker above, so
+    # nothing ever draws from these strategies.
+    class _AnyStrategy:
+        def __getattr__(self, _name):
+            return lambda *args, **kwargs: None
+
+    st = _AnyStrategy()
 
 
 REPO_ROOT = Path(__file__).parent.parent.parent

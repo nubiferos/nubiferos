@@ -209,7 +209,10 @@ jobs:
         # PyYAML is not optional dressing here: test_pipeline_integration.sh
         # validates workflow YAML with it, and without it that check degrades
         # to a skip. Installing it means the check actually runs.
-        python -m pip install --quiet pytest pyyaml
+        # hypothesis is what makes the property suites property-based. Without
+        # it they fall back to skip markers, which is honest but tests nothing;
+        # with it, three additional tests actually run.
+        python -m pip install --quiet pytest pyyaml hypothesis
 
     - name: Shell test suites
       run: |
