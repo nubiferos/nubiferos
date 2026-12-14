@@ -2,6 +2,10 @@
 
 Written by `nubifer init`. The hub holds the workflow; this project holds the work.
 
+This file is GENERATED and gains sections as the hub learns things. Refresh it with
+`nubifer docs`, which rewrites only this file. Do NOT use `nubifer init --force` to
+refresh it: that re-renders `project.yaml`, where your gate lives.
+
 Pipelines configured here: **code, refine, verify_iso**
 
 ## Check, before spending anything
