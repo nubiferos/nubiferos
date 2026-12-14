@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(mformat:*)",
+      "Bash(minfo:*)",
+      "Bash(mmd:*)",
+      "Bash(mcopy:*)",
+      "Bash(mdir:*)",
+      "Bash(qemu-img:*)",
+      "Bash(mkfs.fat:*)",
+      "Bash(bash testing/run-gate.sh)",
+      "Bash(python3:*)"
+    ]
+  }
+}
