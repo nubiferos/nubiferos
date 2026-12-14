@@ -200,7 +200,10 @@ jobs:
         # and let the heavier scanners stay skipped rather than pretending the
         # skips are passes.
         sudo apt-get install -y -qq shellcheck
-        python -m pip install --quiet pytest
+        # PyYAML is not optional dressing here: test_pipeline_integration.sh
+        # validates workflow YAML with it, and without it that check degrades
+        # to a skip. Installing it means the check actually runs.
+        python -m pip install --quiet pytest pyyaml
 
     - name: Shell test suites
       run: |

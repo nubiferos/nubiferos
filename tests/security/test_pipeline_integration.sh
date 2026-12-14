@@ -314,8 +314,20 @@ WORKFLOWS=(
 
 for workflow in "${WORKFLOWS[@]}"; do
     if [ -f "${PROJECT_ROOT}/${workflow}" ]; then
-        # Basic YAML syntax check
-        if python3 -c "import yaml; yaml.safe_load(open('${PROJECT_ROOT}/${workflow}'))" 2>/dev/null; then
+        # Basic YAML syntax check.
+        #
+        # This used to be a bare `python3 -c "import yaml; ..." 2>/dev/null`,
+        # which swallows ModuleNotFoundError exactly like a parse error and
+        # reported "syntax invalid" on any machine without PyYAML. Observed in
+        # CI on 2026-12-13: both workflows reported invalid on a clean
+        # actions/setup-python runner while parsing fine everywhere else.
+        # "No parser available" is not a verdict about the file — and the
+        # false-failure direction is the worse one, because it spends attention
+        # on a problem that does not exist.
+        if ! python3 -c "import yaml" 2>/dev/null; then
+            log_skip "Workflow syntax unchecked (PyYAML not installed): ${workflow}"
+        elif python3 -c "import yaml, sys; yaml.safe_load(open(sys.argv[1]))" \
+                "${PROJECT_ROOT}/${workflow}" 2>/dev/null; then
             log_pass "Workflow syntax valid: ${workflow}"
         else
             log_fail "Workflow syntax invalid: ${workflow}"
