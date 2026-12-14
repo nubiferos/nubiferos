@@ -29,7 +29,17 @@ Usage:
 qcow2 input is converted to a temporary sparse raw file with qemu-img, which
 needs free space roughly equal to the disk's used size.
 
-Exit codes: 0 bootable, 1 not bootable, 2 setup error
+"Would this boot?" and "is it encrypted?" are two questions, and the answer to
+each is reported separately — on its own line, and in the exit code. An
+unencrypted disk boots; calling it NOT BOOTABLE would be a false answer to the
+question this tool exists to answer. A LUKS2 root is different: GRUB cannot read
+LUKS2, so with /boot inside one the disk genuinely does not boot.
+
+Exit codes:
+    0  bootable AND encrypted
+    1  NOT bootable
+    2  setup error (missing prerequisite, unreadable disk) — never a verdict
+    3  bootable but NOT encrypted (violates NubiferOS policy; it still boots)
 """
 
 import argparse
@@ -51,7 +61,12 @@ LINUX_FS_GUID = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
 
 LUKS_MAGIC = b"LUKS\xba\xbe"
 
-failures = []
+# Two questions, two answers. "Would this boot?" and "is it encrypted?" are
+# independent, and collapsing them into one list made the tool report a
+# perfectly bootable unencrypted disk as NOT BOOTABLE — a false answer to the
+# question the docstring above says it answers.
+boot_failures = []      # MBR/GPT/ESP/bootloader, and a LUKS2 root (see below)
+policy_failures = []    # encryption policy only — never affects BOOTABLE
 notes = []
 
 
@@ -60,8 +75,20 @@ def ok(msg):
 
 
 def bad(msg):
+    """A boot failure: firmware or GRUB genuinely cannot start this disk."""
     print(f"✗ {msg}")
-    failures.append(msg)
+    boot_failures.append(msg)
+
+
+def unencrypted(msg):
+    """An encryption-policy failure. The disk still boots.
+
+    Only "no LUKS container at all" belongs here. A LUKS2 root stays a BOOT
+    failure via bad(): GRUB cannot read LUKS2, so with /boot inside it the disk
+    really does not boot — that is not a policy nicety.
+    """
+    print(f"✗ {msg}")
+    policy_failures.append(msg)
 
 
 def info(msg):
@@ -156,7 +183,30 @@ class Fat:
             raise ValueError("BPB geometry is not self-consistent")
 
         clusters = (total_sectors - self.data_start) // self.sectors_per_cluster
-        self.bits = 12 if clusters < 4085 else (16 if clusters < 65525 else 32)
+
+        # FAT width is a STRUCTURAL fact recorded in the BPB, not something to
+        # infer from the cluster count. Only FAT32 sets BOTH BPB_FATSz16 (0x16)
+        # and BPB_RootEntCnt (0x11) to zero: its FAT size lives in BPB_FATSz32
+        # and its root directory is an ordinary cluster chain rather than a
+        # fixed region. This used to guess from the cluster count alone —
+        # `12 if clusters < 4085 else (16 if clusters < 65525 else 32)` — which
+        # is only the FAT12/FAT16 boundary rule and says nothing about FAT32. A
+        # 128 MiB FAT32 ESP with 4 KiB clusters has ~32768 clusters, so it read
+        # as FAT16; the root-directory walk then looked at the FAT16 fixed root
+        # region, found nothing, and the disk was called NOT BOOTABLE while real
+        # firmware read it perfectly well.
+        if fat_size_16 == 0 and root_entries == 0:
+            self.bits = 32
+        elif fat_size_16 == 0 or root_entries == 0:
+            # Exactly one of the two is zero, so the BPB contradicts itself
+            # about its own width. Refuse rather than guess: "could not
+            # determine" must not be handed back as a verdict.
+            raise ValueError("BPB contradicts itself about FAT width "
+                             f"(FATSz16={fat_size_16}, RootEntCnt={root_entries})")
+        else:
+            # Both fields are populated, so this is FAT12 or FAT16 — and there
+            # the cluster count IS the defining rule.
+            self.bits = 12 if clusters < 4085 else 16
         self.root_cluster = struct.unpack_from("<I", bpb, 0x2C)[0] if self.bits == 32 else 0
         self.root_dir_sectors = root_dir_sectors
 
@@ -389,7 +439,8 @@ def inspect(fh, bootloader_id):
             luks.append((p, struct.unpack(">H", head[6:8])[0]))
 
     if not luks:
-        bad("no LUKS container found — the install is not encrypted")
+        # A POLICY failure, not a boot failure: an unencrypted disk boots fine.
+        unencrypted("no LUKS container found — the install is not encrypted")
     else:
         for p, version in luks:
             if version == 1:
@@ -403,13 +454,38 @@ def inspect(fh, bootloader_id):
     for n in notes:
         info(f"note: {n}")
 
+    # ---- two verdicts, on two lines ----------------------------------------
+    #
+    # Never one line standing for both. The encryption line is derived from what
+    # the LUKS scan actually found rather than from "policy_failures is empty",
+    # because a LUKS2 root leaves policy_failures empty while being emphatically
+    # not a readable LUKS1 root — printing "ENCRYPTED: root is LUKS1" there would
+    # be reporting a finding the scan did not make.
+    versions = sorted({v for _, v in luks})
+    if not luks:
+        encryption_line = ("NOT ENCRYPTED: no LUKS container found (violates "
+                           "NubiferOS policy, but this\n"
+                           "               disk does boot)" if not boot_failures
+                           else "NOT ENCRYPTED: no LUKS container found "
+                                "(violates NubiferOS policy)")
+    elif versions == [1]:
+        encryption_line = "ENCRYPTED: root is LUKS1 — GRUB can read it"
+    else:
+        named = ", ".join(f"LUKS{v}" for v in versions)
+        encryption_line = (f"ENCRYPTED: root is {named} — GRUB cannot read "
+                           "LUKS2, so /boot must be outside it")
+
     print("\n" + "=" * 60)
-    if failures:
-        print(f"NOT BOOTABLE — {len(failures)} problem(s)")
-        print("=" * 60)
-        return 1
-    print("BOOTABLE: ESP carries a bootloader and the root is LUKS1")
+    if boot_failures:
+        print(f"NOT BOOTABLE — {len(boot_failures)} problem(s) on the boot path")
+    else:
+        print("BOOTABLE: ESP carries a bootloader")
+    print(encryption_line)
     print("=" * 60)
+    if boot_failures:
+        return 1
+    if policy_failures:
+        return 3
     return 0
 
 
@@ -461,7 +537,8 @@ def _write_gpt(fh, entries):
         fh.write(e)
 
 
-def _build_esp_image(path, with_bootloader, branded_only=False):
+def _build_esp_image(path, with_bootloader, branded_only=False,
+                     fat32_small_clusters=False):
     """Format a FAT image with mtools and optionally drop a bootloader in.
 
     branded_only places the loader at EFI/<id>/grubx64.efi and NOT at the
@@ -469,11 +546,25 @@ def _build_esp_image(path, with_bootloader, branded_only=False):
     since it does not pass --removable, and it is the case that exposed the
     short-name bug: "nubiferos" is nine characters, so FAT stores the directory
     as NUBIFE~1 and a guessed 8.3 name of NUBIFERO could never match.
+
+    fat32_small_clusters formats with `mkfs.fat -F 32 -s 8` instead of
+    mformat's default. On this 128 MiB image that yields 128MiB / 4KiB-per-
+    cluster = 32768 data clusters — a real, structural FAT32 filesystem (BPB
+    FATSz16==0, RootEntCnt==0) that nonetheless has fewer than 65525 clusters.
+    Fat.__init__ currently infers width from the cluster count alone, so it
+    misreads this as FAT16: the root-dir walk then looks in the wrong place
+    and finds nothing, and the whole disk is reported NOT BOOTABLE even
+    though real UEFI firmware would read this FAT32 ESP just fine.
     """
     with open(path, "wb") as fh:
         fh.truncate(ESP_SECTORS * SECTOR)
-    subprocess.run(["mformat", "-i", path, "-F", "-v", "NUBIFERESP", "::"],
-                   check=True, capture_output=True)
+    if fat32_small_clusters:
+        mkfs_fat = shutil.which("mkfs.fat") or "/usr/sbin/mkfs.fat"
+        subprocess.run([mkfs_fat, "-F", "32", "-s", "8", path],
+                       check=True, capture_output=True)
+    else:
+        subprocess.run(["mformat", "-i", path, "-F", "-v", "NUBIFERESP", "::"],
+                       check=True, capture_output=True)
     if not with_bootloader:
         subprocess.run(["mmd", "-i", path, "::/EFI"], check=True, capture_output=True)
         return
@@ -492,7 +583,16 @@ def _build_esp_image(path, with_bootloader, branded_only=False):
                    check=True, capture_output=True)
 
 
-def _make_disk(path, esp_payload, root_is_luks1, luks_as_esp=False):
+def _make_disk(path, esp_payload, root_is_luks1, luks_as_esp=False,
+              root_type_guid=LINUX_LUKS_GUID):
+    """Build a synthetic disk.
+
+    root_is_luks1=None writes NO LUKS header into the root partition at all —
+    the honest shape of a real unencrypted install, not a LUKS1/LUKS2 toggle.
+    Pair it with root_type_guid=LINUX_FS_GUID so the GPT type agrees with the
+    content: stamping LINUX_LUKS_GUID on a partition that holds no LUKS magic
+    would itself be a dishonest fixture.
+    """
     with open(path, "wb") as fh:
         fh.truncate(TOTAL_SECTORS * SECTOR)
     with open(path, "r+b") as fh:
@@ -510,13 +610,14 @@ def _make_disk(path, esp_payload, root_is_luks1, luks_as_esp=False):
         _write_gpt(fh, [
             _gpt_entry(ESP_GUID, ESP_LBA, ESP_LBA + ESP_SECTORS - 1,
                        "root" if luks_as_esp else "EFI system partition"),
-            _gpt_entry(LINUX_LUKS_GUID, ROOT_LBA, ROOT_LBA + ROOT_SECTORS - 1, "root"),
+            _gpt_entry(root_type_guid, ROOT_LBA, ROOT_LBA + ROOT_SECTORS - 1, "root"),
         ])
 
 
 def _verdict(path, bootloader_id="nubiferos"):
     """Run inspect() on a disk, isolating the module-level result lists."""
-    del failures[:]
+    del boot_failures[:]
+    del policy_failures[:]
     del notes[:]
     with open(path, "rb") as fh:
         return inspect(fh, bootloader_id)
@@ -525,6 +626,22 @@ def _verdict(path, bootloader_id="nubiferos"):
 def selftest():
     if not shutil.which("mformat"):
         print("ERROR: selftest needs mtools (mformat/mmd/mcopy)", file=sys.stderr)
+        return 2
+
+    # The FAT32-small-clusters case needs a formatter that will write a FAT32
+    # BPB at a chosen cluster size; mformat picks its own geometry, and the
+    # entire point of that case is a structural FAT32 with FEWER than 65525
+    # clusters. mkfs.fat lives in /usr/sbin, which is not on every non-root
+    # PATH, so resolve it both ways.
+    #
+    # Absent, this is a SETUP ERROR (exit 2), never a silently skipped case.
+    # Dropping a case and still exiting 0 is precisely the "check that cannot
+    # fail" defect this selftest exists to prevent, and run-gate.sh turns a 2
+    # into a red gate with COULD NOT RUN printed rather than a green tick.
+    mkfs_fat = shutil.which("mkfs.fat") or "/usr/sbin/mkfs.fat"
+    if not os.access(mkfs_fat, os.X_OK):
+        print("ERROR: selftest needs dosfstools (mkfs.fat) to build the FAT32 "
+              f"small-cluster ESP; no executable at {mkfs_fat}", file=sys.stderr)
         return 2
 
     tmp = tempfile.mkdtemp(prefix="nubifer-verify-selftest-")
@@ -539,7 +656,8 @@ def selftest():
 
         bootable = os.path.join(tmp, "bootable.img")
         _make_disk(bootable, good_esp, root_is_luks1=True)
-        cases.append(("a complete UEFI install is BOOTABLE", bootable, 0))
+        cases.append(("a complete UEFI install is BOOTABLE and ENCRYPTED",
+                      bootable, 0))
 
         no_loader = os.path.join(tmp, "no-bootloader.img")
         _make_disk(no_loader, bare_esp, root_is_luks1=True)
@@ -565,6 +683,32 @@ def selftest():
         with open(blank, "wb") as fh:
             fh.truncate(TOTAL_SECTORS * SECTOR)
         cases.append(("an unpartitioned disk is NOT bootable", blank, 1))
+
+        # task.md item 5, defect 1: FAT32 is a structural fact in the BPB
+        # (FATSz16==0 and RootEntCnt==0), not something to infer from cluster
+        # count. A 128 MiB ESP formatted FAT32 with 4 KiB clusters has only
+        # ~32768 clusters — under the 65525 threshold the cluster-count guess
+        # uses to pick FAT16 — so real UEFI firmware reads this fine while
+        # today's inference misreads it as FAT16 and finds no bootloader.
+        fat32_small_esp = os.path.join(tmp, "esp-fat32-small.img")
+        _build_esp_image(fat32_small_esp, with_bootloader=True,
+                         fat32_small_clusters=True)
+        fat32_small = os.path.join(tmp, "fat32-small-clusters.img")
+        _make_disk(fat32_small, fat32_small_esp, root_is_luks1=True)
+        cases.append(("a FAT32 ESP with few clusters is BOOTABLE "
+                      "(cluster-count inference misreads it as FAT16)",
+                      fat32_small, 0))
+
+        # task.md item 5, defect 2: boot and encryption are two different
+        # questions. A disk with a real bootloader but no LUKS container at
+        # all boots fine — it is a policy violation, not a boot failure — and
+        # must not be collapsed into the same NOT BOOTABLE verdict as "the
+        # firmware finds nothing to run".
+        unencrypted = os.path.join(tmp, "unencrypted-root.img")
+        _make_disk(unencrypted, good_esp, root_is_luks1=None,
+                  root_type_guid=LINUX_FS_GUID)
+        cases.append(("a bootable but unencrypted disk is BOOTABLE, "
+                      "not NOT BOOTABLE", unencrypted, 3))
 
         for label, path, expected in cases:
             print(f"\n--- selftest: {label} ---")

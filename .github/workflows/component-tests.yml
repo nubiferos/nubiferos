@@ -128,10 +128,17 @@ jobs:
       # disks of known outcome, including the exact July 2026 failure shape
       # (a LUKS volume wearing the ESP type GUID). A verifier nobody verifies
       # is just a confident opinion.
+      #
+      # dosfstools is needed as well as mtools: the FAT32-small-cluster case
+      # builds its ESP with `mkfs.fat -F 32 -s 8`, because mformat picks its own
+      # geometry and that case exists to exercise a structural FAT32 with fewer
+      # than 65525 clusters. Without it the selftest exits 2 (setup error)
+      # rather than quietly dropping the case. dosfstools is installed by the
+      # bootloader-test step below too, but that step runs AFTER this one.
       - name: Installed-disk verifier self-test
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mtools
+          sudo apt-get install -y -qq mtools dosfstools
           python3 testing/verify-installed-disk.py --selftest
 
       - name: Install bootloader test (declared layout must be UEFI-bootable)
