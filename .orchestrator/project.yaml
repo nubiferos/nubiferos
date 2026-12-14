@@ -25,7 +25,11 @@ vars:
   task_file:            .orchestrator/task.md
                         # what the work is; read at the plan stage. Committed, because
                         # a run reads committed state from a worktree.
-  test_command:         bash testing/run-component-tests.sh
+  test_command:        bash .orchestrator/verify-all.sh
+                      # the component suites AND the disk verdict
+                      # selftest. `testing/run-component-tests.sh`
+                      # alone runs only components/*/tests, which
+                      # executes none of task.md's files.
                         # Every stdlib unittest suite under components/*/tests, each run
                         # from inside its own component directory. 4 suites, 167 tests.
                         #

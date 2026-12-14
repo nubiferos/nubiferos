@@ -1,0 +1,47 @@
+# This project's LOCAL verification surface, as declared stages.
+#
+# A NEW pipeline, deliberately not named `code`. A project pipeline overrides the hub's of
+# the same name, so a `code.yaml` here would freeze a copy of the hub's shape and this repo
+# would stop receiving hub fixes to it — the fork-per-project the hub exists to avoid.
+# `code` stays the hub's; this adds what the hub cannot know about.
+#
+# Everything here is deterministic and FREE: no agent, no model call. `nubifer run verify`
+# spends nothing and can be run as often as you like.
+#
+# WHY THESE ARE STAGES AND NOT ONE COMMAND. `test_command` is a single string. This repo's
+# verification is several things with different prerequisites: two run anywhere, one needs
+# a built ISO. Collapsing them loses the distinction between "failed" and "could not run",
+# and that distinction is the whole point — a check reported green without running is
+# indistinguishable from a passing one.
+
+version: 1
+name: verify
+
+budget:
+  max_model_calls: 1        # nothing here is metered; the loader requires at least 1
+
+description: Local checks the hub cannot run — component suites, disk verdicts, ISO boot
+
+stages:
+  # Runs anywhere. The behavioural suite over components/*/tests.
+  - id: components
+    kind: deterministic
+    command: "bash testing/run-component-tests.sh"
+
+  # Runs anywhere. Six verdicts over synthetic disk layouts — this is task item 5's
+  # subject, and the reason the `code` gate was widened to include it.
+  - id: disk_selftest
+    kind: deterministic
+    command: "python3 testing/verify-installed-disk.py --selftest"
+    requires_green: [components]
+
+  # Does NOT run anywhere: it needs a built ISO. `requires` is the important line — with
+  # no ISO this stage FAILS and stops the run, rather than being quietly skipped. A
+  # bootability check that did not run must never be recorded as a passing boot.
+  #
+  # Build one first (`make iso`), then this stage has something to assert against.
+  - id: iso_boot
+    kind: deterministic
+    command: "bash testing/test-iso-boot.sh"
+    requires: ["build/*.iso"]
+    requires_green: [disk_selftest]
