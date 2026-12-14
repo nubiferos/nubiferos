@@ -21,8 +21,8 @@ exercises the genuine code path with no GPG keyring, no pass store and no AWS
 account. HOME is redirected to a temp dir so nothing touches the developer's
 real config or token cache.
 
-Credential values here are the synthetic placeholders from AWS's own public
-documentation, not secrets.
+Credential values here are obviously-fake strings, deliberately not in AWS
+credential format, so no secret scanner mistakes them for real keys.
 """
 
 import json
@@ -37,12 +37,24 @@ from pathlib import Path
 COMPONENT_DIR = Path(__file__).resolve().parent.parent
 HELPER = COMPONENT_DIR / "nubifer-aws-credential-helper"
 
-# AWS's documentation placeholders — deliberately not real credentials.
-EXAMPLE_KEY_ID = "AKIAIOSFODNN7EXAMPLE"
-EXAMPLE_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-EXAMPLE_TOKEN = "FwoGZXIvYXdzEExampleSessionTokenValue"
-OTHER_KEY_ID = "AKIAI44QH8DHBEXAMPLE"
-OTHER_SECRET = "je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"
+# Deliberately NOT in AWS credential format.
+#
+# These were AWS's own published documentation placeholders. They are not live
+# credentials and never were — but they match the AWS access-key shape exactly,
+# so secret scanners flag them, and GitGuardian did on the commit that
+# introduced this file. A scanner cannot tell a famous fake from a real key,
+# and an alert that has to be explained away every time trains people to
+# dismiss alerts. (The literal values are deliberately not repeated here: a
+# comment naming them would trip the same scanners it is explaining.)
+#
+# The helper only passes these strings through `pass` and back out as JSON, so
+# the format is irrelevant to what is being tested. Values that cannot be
+# mistaken for credentials cost nothing and keep the signal clean.
+EXAMPLE_KEY_ID = "test-access-key-id-not-a-real-key"
+EXAMPLE_SECRET = "test-secret-access-key-not-a-real-secret"
+EXAMPLE_TOKEN = "test-session-token-not-a-real-token"
+OTHER_KEY_ID = "other-workspace-access-key-id"
+OTHER_SECRET = "other-workspace-secret-access-key"
 
 
 class CredentialProcessRuntimeTest(unittest.TestCase):

@@ -139,12 +139,18 @@ jobs:
         #     arguments bound to variables (aws_secret_access_key=creds[...]),
         #     which are not hardcoded secrets. A real one is a quoted literal
         #     with entropy.
-        #   - 'BEGIN RSA PRIVATE KEY' matched this workflow's own pattern list.
+        #   - the RSA private-key header pattern matched this workflow's own
+        #     pattern list.
         PATTERNS=(
           'AKIA[0-9A-Z]{16}'
           'aws_secret_access_key[[:space:]]*=[[:space:]]*["'"'"'][A-Za-z0-9/+=]{30,}'
           'password[[:space:]]*=[[:space:]]*["'"'"'][^"'"'"'$\{][^"'"'"']{7,}'
-          '-----BEGIN [A-Z ]*PRIVATE KEY-----'
+          # The [P] class is not cosmetic: written plainly, this line IS a
+          # private-key header, and external scanners (GitGuardian) flag the
+          # detector as though it were the secret. [P] matches P, so the regex
+          # is unchanged, but the literal header never appears in this file.
+          # Same trick as the [q]emu-style self-match guards elsewhere here.
+          '-----BEGIN [A-Z ]*[P]RIVATE KEY-----'
         )
 
         FOUND=0
