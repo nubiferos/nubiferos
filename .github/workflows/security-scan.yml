@@ -24,31 +24,75 @@ jobs:
     # errors out with "missing gitleaks license" without one, so this step had
     # never actually scanned anything. continue-on-error: true was hiding a
     # licence error, not a clean result — and under continue-on-error the step
-    # conclusion still reads "success", with the real result only in `outcome`,
-    # which is easy to misread as passing.
+    # conclusion still reads "success", with the real result only in `outcome`.
     #
-    # The gitleaks CLI is open source and needs no licence, so run the released
-    # binary directly against the repo's own ruleset.
+    # The gitleaks CLI is open source and needs no licence. Structure follows
+    # nerlo's security-gates.yml, which worked through the failure modes here
+    # the hard way: the point is to distinguish "scanned and clean" from
+    # "did not scan", because reporting either one as the other is worse than
+    # no check at all.
+    #
+    # Two divergences from nerlo, both deliberate:
+    #
+    #  1. The version and its sha256 are PINNED instead of resolving
+    #     releases/latest. nerlo had to authenticate that lookup because
+    #     unauthenticated api.github.com allows ~60 requests/hour per runner IP
+    #     shared across all Actions customers, so the call intermittently 403'd,
+    #     left the URL empty, and scanned nothing. Pinning removes that failure
+    #     mode entirely rather than raising its ceiling, and this repo ships a
+    #     security product, so a reproducible toolchain is worth a manual bump.
+    #     Verifying the checksum also means a compromised release cannot
+    #     silently become the scanner — fetching the checksum from the same
+    #     release would prove nothing, so the hash lives here.
+    #
+    #  2. Scans the working tree (`dir`) rather than full history (`detect`).
+    #     nerlo can scan history because its job is advisory and a historical
+    #     finding cannot pin anything red. Here the step fails loudly, and a
+    #     secret already in history cannot be removed by any future commit — so
+    #     gating on it would leave this workflow permanently red and train
+    #     people to wave it through, which is the exact outcome nerlo's own
+    #     comments warn about. History deserves a one-off audit and key
+    #     rotation instead; see docs/KNOWN_ISSUES.md.
     - name: Run gitleaks (secret detection)
       env:
         GITLEAKS_VERSION: 8.30.1
+        GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
       run: |
-        set -o pipefail
-        curl -sSfL \
-          "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
-          | tar -xz gitleaks
+        TARBALL="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+        URL="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${TARBALL}"
+
+        # Downloading is its own way to not scan. Piping curl straight into tar
+        # turns a CDN 503 into gzip/tar errors and renders the step red beside a
+        # "found potential secrets" annotation that never ran — a finding
+        # reported for a secret that does not exist. Download, then verify,
+        # then extract, and say plainly when the scan did not happen.
+        if ! curl -sSfL --retry 3 --retry-delay 2 -o "$TARBALL" "$URL"; then
+          echo "::warning title=Secret scan did NOT run::downloading gitleaks ${GITLEAKS_VERSION} failed (network or CDN error). Nothing was scanned this run. This is NOT a finding and NOT a clean result — re-run the job."
+          exit 1
+        fi
+
+        if ! echo "${GITLEAKS_SHA256}  ${TARBALL}" | sha256sum -c -; then
+          echo "::error title=gitleaks checksum mismatch::The downloaded gitleaks tarball does not match the pinned sha256. Refusing to execute it. Nothing was scanned."
+          exit 1
+        fi
+
+        if ! tar -xzf "$TARBALL" gitleaks; then
+          echo "::warning title=Secret scan did NOT run::extracting the gitleaks binary failed. Nothing was scanned this run."
+          exit 1
+        fi
         ./gitleaks version
 
-        # Scans the working tree, not full history. A secret in history stays
-        # leaked and deserves its own audit and rotation, but no commit can fix
-        # it, so gating every future build on one would just pin CI red. This
-        # gates what is committed now.
-        ./gitleaks dir . \
-          --config security/gitleaks.toml \
-          --redact \
-          --no-banner \
-          --exit-code 1
-      
+        if ./gitleaks dir . \
+             --config security/gitleaks.toml \
+             --redact \
+             --no-banner \
+             --exit-code 1; then
+          echo "gitleaks: no findings."
+        else
+          echo "::error title=gitleaks found potential secrets::Findings are printed above with values redacted. Triage before pushing further; rotate anything real."
+          exit 1
+        fi
+
     - name: Install shellcheck
       run: sudo apt-get install -y shellcheck
       
