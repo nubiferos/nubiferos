@@ -170,6 +170,56 @@ jobs:
         fi
         echo "✓ No hardcoded credentials detected"
 
+  # tests/security/ holds 115 assertions written under the
+  # build-security-pipeline spec — 6 shell suites and 3 pytest property
+  # suites covering SBOM generation, vulnerability scanning, ISO signing,
+  # secret scanning and compliance checks. Nothing outside that directory
+  # referenced them, so none had ever run in CI. The spec is marked 37/37
+  # complete, including "Create Independent Security Workflow": the workflow
+  # was created, but it could not fail and it never ran these.
+  #
+  # They do have teeth — pointing one at a non-existent script makes it exit 1
+  # with explicit FAIL lines — so they only needed wiring.
+  security-pipeline-tests:
+    name: Security pipeline tests (tests/security)
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v5
+
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: "3.11"
+
+    - name: Install test dependencies
+      run: |
+        sudo apt-get update -qq
+        # test_pipeline_integration.sh probes for shellcheck, syft, grype and
+        # gitleaks and skips what is absent. shellcheck is cheap, so install it
+        # and let the heavier scanners stay skipped rather than pretending the
+        # skips are passes.
+        sudo apt-get install -y -qq shellcheck
+        python -m pip install --quiet pytest
+
+    - name: Shell test suites
+      run: |
+        FAIL=0
+        for t in tests/security/*.sh; do
+          echo "::group::$t"
+          if bash "$t"; then
+            echo "::endgroup::"
+          else
+            echo "::endgroup::"
+            echo "::error title=Security pipeline test failed::$t exited non-zero"
+            FAIL=1
+          fi
+        done
+        exit $FAIL
+
+    - name: Property test suites
+      run: python -m pytest tests/security -q
+
   build-log-analysis:
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch'
