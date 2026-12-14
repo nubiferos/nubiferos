@@ -307,43 +307,79 @@ def inspect(fh, bootloader_id):
     if len(esps) > 1:
         notes.append(f"{len(esps)} partitions carry the ESP type GUID")
 
-    esp = esps[0]
-    try:
-        fat = Fat(fh, esp["first_lba"] * SECTOR)
-        ok(f"ESP is FAT{fat.bits} ({human(esp['size_bytes'])})")
-    except (ValueError, EOFError) as exc:
-        # This is the July 2026 signature: the ESP type GUID stamped onto a
-        # partition that actually holds something else entirely.
-        head = read_at(fh, esp["first_lba"] * SECTOR, 16)
-        if head.startswith(LUKS_MAGIC):
-            bad("the partition marked EFI System Partition is a LUKS container, "
-                "not FAT — firmware will find no bootloader")
-        else:
-            bad(f"the EFI System Partition is not a FAT filesystem: {exc}")
+    # Firmware tries every ESP, so this must too. Examining only esps[0] made a
+    # stale or mis-stamped first partition mask a perfectly good second one.
+    fat = None
+    esp = None
+    esp_problems = []
+    for candidate in esps:
+        try:
+            fat = Fat(fh, candidate["first_lba"] * SECTOR)
+            esp = candidate
+            ok(f"partition {candidate['index']} is a FAT{fat.bits} ESP "
+               f"({human(candidate['size_bytes'])})")
+            break
+        except (ValueError, EOFError) as exc:
+            # The July 2026 signature: the ESP type GUID stamped onto a
+            # partition that actually holds something else entirely.
+            head = read_at(fh, candidate["first_lba"] * SECTOR, 16)
+            if head.startswith(LUKS_MAGIC):
+                esp_problems.append(
+                    f"partition {candidate['index']} is marked EFI System Partition "
+                    "but holds a LUKS container, not FAT")
+            else:
+                esp_problems.append(
+                    f"partition {candidate['index']} is marked EFI System Partition "
+                    f"but is not a FAT filesystem: {exc}")
+
+    for problem in esp_problems:
+        info(f"note: {problem}")
+
+    if fat is None:
+        bad("no usable EFI System Partition — every partition carrying the ESP "
+            "type GUID failed to parse as FAT, so firmware will find no "
+            "bootloader")
         return 1
 
     # ---- a bootloader must actually be on it -------------------------------
-    candidates = [
-        "EFI/BOOT/BOOTX64.EFI",
-        f"EFI/{bootloader_id.upper()[:8]}/GRUBX64.EFI",
-    ]
-    found = False
-    for cand in candidates:
-        size = fat.find(cand)
+    #
+    # EFI/BOOT/BOOTX64.EFI is the removable fallback path. The branded path is
+    # EFI/<bootloader-id>/grubx64.efi, but this used to guess its 8.3 short name
+    # as bootloader_id.upper()[:8] — and "nubiferos" is nine characters, so FAT
+    # stores it as NUBIFE~1 and the guess NUBIFERO could never match. That made
+    # the branded path dead code: a disk installed by bootloader-luks-fix.conf,
+    # which does not pass --removable, would have been called NOT BOOTABLE while
+    # booting fine. Enumerate EFI/ instead of guessing a mangled name.
+    found = []
+    size = fat.find("EFI/BOOT/BOOTX64.EFI")
+    if size:
+        found.append(("EFI/BOOT/BOOTX64.EFI", size))
+
+    for entry in fat.listdir("EFI"):
+        if entry in (".", "..", "BOOT"):
+            continue
+        size = fat.find(f"EFI/{entry}/GRUBX64.EFI")
         if size:
-            ok(f"bootloader present: {cand} ({human(size)})")
-            found = True
-    if not found:
-        bad("no bootloader on the ESP — nothing at EFI/BOOT/BOOTX64.EFI or "
-            f"EFI/{bootloader_id}/grubx64.efi. This is exactly the failure that "
-            "shipped unnoticed: the install completes and the disk cannot boot.")
+            found.append((f"EFI/{entry}/GRUBX64.EFI", size))
+
+    if found:
+        for path, size in found:
+            ok(f"bootloader present: {path} ({human(size)})")
+    else:
+        bad("no bootloader on the ESP — nothing at EFI/BOOT/BOOTX64.EFI and no "
+            "grubx64.efi under any EFI/ subdirectory. This is exactly the "
+            "failure that shipped unnoticed: the install completes and the disk "
+            "cannot boot.")
         listing = fat.listdir("EFI")
         info(f"EFI/ contains: {', '.join(listing) if listing else '<empty>'}")
 
     # ---- the encrypted root ------------------------------------------------
     luks = []
     for p in parts:
-        if p["type"] == ESP_GUID:
+        # Deliberately NOT skipping ESP-GUID partitions. This used to skip them,
+        # so a LUKS root wrongly stamped with the ESP GUID — the precise defect
+        # this tool was written for — was reported as "not encrypted".
+        if esp is not None and p["index"] == esp["index"]:
             continue
         try:
             head = read_at(fh, p["first_lba"] * SECTOR, 8)
@@ -425,8 +461,15 @@ def _write_gpt(fh, entries):
         fh.write(e)
 
 
-def _build_esp_image(path, with_bootloader):
-    """Format a FAT image with mtools and optionally drop a bootloader in."""
+def _build_esp_image(path, with_bootloader, branded_only=False):
+    """Format a FAT image with mtools and optionally drop a bootloader in.
+
+    branded_only places the loader at EFI/<id>/grubx64.efi and NOT at the
+    removable EFI/BOOT path. That is what bootloader-luks-fix.conf produces,
+    since it does not pass --removable, and it is the case that exposed the
+    short-name bug: "nubiferos" is nine characters, so FAT stores the directory
+    as NUBIFE~1 and a guessed 8.3 name of NUBIFERO could never match.
+    """
     with open(path, "wb") as fh:
         fh.truncate(ESP_SECTORS * SECTOR)
     subprocess.run(["mformat", "-i", path, "-F", "-v", "NUBIFERESP", "::"],
@@ -437,6 +480,12 @@ def _build_esp_image(path, with_bootloader):
     payload = path + ".payload"
     with open(payload, "wb") as fh:
         fh.write(b"MZ" + b"\x00" * 4094)   # stand-in for a real GRUB binary
+    if branded_only:
+        for d in ("::/EFI", "::/EFI/nubiferos"):
+            subprocess.run(["mmd", "-i", path, d], check=True, capture_output=True)
+        subprocess.run(["mcopy", "-i", path, payload, "::/EFI/nubiferos/grubx64.efi"],
+                       check=True, capture_output=True)
+        return
     for d in ("::/EFI", "::/EFI/BOOT"):
         subprocess.run(["mmd", "-i", path, d], check=True, capture_output=True)
     subprocess.run(["mcopy", "-i", path, payload, "::/EFI/BOOT/BOOTX64.EFI"],
@@ -504,6 +553,13 @@ def selftest():
         luks2 = os.path.join(tmp, "luks2-root.img")
         _make_disk(luks2, good_esp, root_is_luks1=False)
         cases.append(("a LUKS2 root is NOT bootable by GRUB", luks2, 1))
+
+        branded_esp = os.path.join(tmp, "esp-branded.img")
+        _build_esp_image(branded_esp, with_bootloader=True, branded_only=True)
+        branded = os.path.join(tmp, "branded-only.img")
+        _make_disk(branded, branded_esp, root_is_luks1=True)
+        cases.append(("a loader only at EFI/<id>/grubx64.efi is BOOTABLE "
+                      "(9-char id, FAT short name NUBIFE~1)", branded, 0))
 
         blank = os.path.join(tmp, "blank.img")
         with open(blank, "wb") as fh:
