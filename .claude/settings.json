@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "defaultMode": "auto",
+    "allow": [
+      "Bash(mformat:*)",
+      "Bash(minfo:*)",
+      "Bash(mmd:*)",
+      "Bash(mcopy:*)",
+      "Bash(mdir:*)",
+      "Bash(mkfs.fat:*)",
+      "Bash(qemu-img:*)",
+      "Bash(truncate:*)",
+      "Bash(python3:*)",
+      "Bash(bash testing/run-gate.sh)",
+      "Bash(bash testing/run-component-tests.sh)"
+    ]
+  }
+}
