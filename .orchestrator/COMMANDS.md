@@ -2,7 +2,7 @@
 
 Written by `nubifer init`. The hub holds the workflow; this project holds the work.
 
-Pipelines configured here: **code**
+Pipelines configured here: **code, refine, verify_iso**
 
 ## Check, before spending anything
 
@@ -52,6 +52,50 @@ Its product is withheld, but the reason is not — that is where to look first.
    nothing and reports success.
 4. **The hub does not author this project's content.** `task_file`, `question_file`
    and the code are this project's to write. Nobody else has the context to.
+
+## Checks the hub cannot run: declare them as STAGES
+
+`test_command` is ONE command. A project whose verification is several things —
+a long build, a signing check, a hardware probe — cannot express that in one
+string, and the gate then cannot see the work. The answer is not to widen
+`test_command` until it means nothing, and it is NOT for a session to decide when
+to run the extra checks. Ship a pipeline instead.
+
+```yaml
+# .orchestrator/pipelines/<your-name>.yaml
+  - id: slow_check
+    kind: deterministic
+    command: "bash scripts/your-wrapper.sh"   # YOUR script. See the note below.
+    requires: ["<wherever your artifact lands>/*.bin"]
+    requires_green: [verify_green]
+```
+
+**`command` IS NOT RUN IN A SHELL.** It is `shlex.split` and executed directly, so
+every argument is a LITERAL: a glob stays an unexpanded `*`, and `$(...)` is passed
+through as those characters. That is deliberate — a stage command that can run
+arbitrary shell is a stage that can do anything — but it means **a stage cannot
+compute its own arguments**. If a check needs the path of a file it has to find, or
+two commands in sequence, that logic goes in a wrapper script in YOUR tree and the
+stage calls the wrapper. That wrapper is the extension point for anything
+project-specific; the hub does not grow an agent for it.
+
+Name the file something of your own, NOT after a hub pipeline. A project pipeline
+overrides the hub's of the same name, so a `code.yaml` here freezes a copy of the
+hub's shape and this project stops receiving hub fixes to it.
+
+`requires` is the important line. A check that cannot run must record that it did
+not run — a missing artifact makes the stage FAIL and stops the chain, because a
+check reported green without running is indistinguishable from a passing one.
+A pipeline whose every stage is blocked is still worth committing: `plan --check`
+names exactly what is missing, and it works unchanged once the artifact exists.
+Keep blocked stages SEPARATE from portable ones, or the checks that can run never
+will — `plan --check` refuses the whole pipeline.
+
+A deterministic-only pipeline declares `budget: {max_model_calls: 0}`.
+
+A model may DRAFT this file; a human reviews and commits it. That is different in
+kind from a model choosing stages at runtime: once committed, the order is fixed
+and the orchestrator executes it the same way every time.
 
 ## This project CONSUMES the orchestrator. It does not patch it.
 

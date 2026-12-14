@@ -57,9 +57,10 @@ version: 1
 name: verify_iso
 
 budget:
-  # Nothing in this pipeline is a model stage, so this ceiling can never be
-  # reached. The loader requires `budget.max_model_calls` >= 1 regardless.
-  max_model_calls: 1
+  # Nothing here is a model stage, so the ceiling is 0 and `plan` says so rather
+  # than printing a call this pipeline can never make. The loader used to refuse
+  # 0 and force a misleading 1; the hub fixed that (nubifer-agents d285e00).
+  max_model_calls: 0
 
 description: The ISO-dependent checks — build fidelity, then a real QEMU boot
 
