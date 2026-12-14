@@ -33,10 +33,26 @@ needs a human.
   the declared layout and proves the EFI option set lands a bootloader while
   the BIOS set cannot.
 - `testing/verify-installed-disk.py` inspects a finished disk read-only and
-  reports whether it would boot — ESP present and really FAT, a GRUB EFI
-  binary on it, LUKS1 root. Run it after any manual install:
+  answers two questions separately: would it boot (ESP present and really FAT,
+  with a GRUB EFI binary on it), and is it encrypted (LUKS1 root — GRUB cannot
+  read LUKS2, so a LUKS2 root is a BOOT failure, not a policy one). Run it
+  after any manual install:
   `testing/verify-installed-disk.py ~/.cache/nubiferos-iso/NubiferOS-Test.qcow2`.
   It reproduces the July 2026 diagnosis in seconds and self-tests in CI.
+
+  **Exit codes, because 3 will surprise you** (2026-12-14):
+
+  | code | meaning |
+  |---|---|
+  | 0 | bootable **and** encrypted |
+  | 1 | NOT bootable |
+  | 2 | setup error — missing prerequisite or unreadable disk, never a verdict |
+  | 3 | **bootable but NOT encrypted** — it boots; it violates NubiferOS policy |
+
+  Until 2026-12-14 the tool collapsed these: an unencrypted disk that boots
+  perfectly well was reported NOT BOOTABLE, a false answer to the question the
+  tool says it answers. If you ran it before that date and got NOT BOOTABLE on
+  a disk you believed was fine, re-run it — the honest answer may be 3.
 
 What remains is the middle: nothing drives Calamares itself, so a sequencing
 regression between "ISO boots" and "disk is bootable" is still invisible until

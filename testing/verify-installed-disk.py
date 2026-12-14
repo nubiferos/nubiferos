@@ -174,7 +174,19 @@ class Fat:
 
         self.fat_size = fat_size_32 if fat_size_16 == 0 else fat_size_16
         total_sectors = total_32 if total_16 == 0 else total_16
-        root_dir_sectors = (root_entries * 32 + self.bytes_per_sector - 1) // self.bytes_per_sector
+
+        # WHERE THE FAT SIZE LIVES is the width signature, decided before the
+        # geometry because the geometry depends on it. See the note below.
+        is_fat32 = fat_size_16 == 0
+
+        # FAT32 has no fixed root-directory region at all — its root is an
+        # ordinary cluster chain — and a FAT32 driver ignores BPB_RootEntCnt
+        # outright. Deriving root_dir_sectors from it unconditionally meant a
+        # non-zero RootEntCnt on a FAT32 volume shifted data_start by 32 sectors
+        # and broke every cluster address after it, so the loader was not found
+        # and the disk read as NOT BOOTABLE. Firmware reads such a volume fine.
+        root_dir_sectors = 0 if is_fat32 else (
+            (root_entries * 32 + self.bytes_per_sector - 1) // self.bytes_per_sector)
 
         self.fat_start = reserved
         self.root_dir_start = reserved + num_fats * self.fat_size
@@ -195,17 +207,27 @@ class Fat:
         # as FAT16; the root-directory walk then looked at the FAT16 fixed root
         # region, found nothing, and the disk was called NOT BOOTABLE while real
         # firmware read it perfectly well.
-        if fat_size_16 == 0 and root_entries == 0:
+        # The signature is WHERE THE FAT SIZE LIVES, which is a single structural
+        # fact rather than two that can disagree. FAT32 stores it in BPB_FATSz32
+        # (0x24) and leaves BPB_FATSz16 (0x16) zero; FAT12/16 do the reverse. The
+        # geometry check above already rejected the case where both are zero, so
+        # `fat_size_16 == 0` here means FATSz32 carries it.
+        #
+        # An earlier version of this fix also required BPB_RootEntCnt (0x11) to be
+        # zero and RAISED when exactly one of the two was. That read as NOT
+        # BOOTABLE rather than as a setup error — the ValueError is caught by the
+        # ESP loop and routed to bad() — so it handed back "could not determine"
+        # as a verdict, which is the one thing this repo's task forbids. It was
+        # also a branch no selftest case could reach: deleting it left the suite
+        # fully green. And it was a live regression: a production 512MiB FAT32
+        # whose RootEntCnt is non-zero (out of spec, but readable by firmware and
+        # by the old code) became NOT BOOTABLE. Preferring the structural
+        # signature removes all three at once.
+        if is_fat32:
             self.bits = 32
-        elif fat_size_16 == 0 or root_entries == 0:
-            # Exactly one of the two is zero, so the BPB contradicts itself
-            # about its own width. Refuse rather than guess: "could not
-            # determine" must not be handed back as a verdict.
-            raise ValueError("BPB contradicts itself about FAT width "
-                             f"(FATSz16={fat_size_16}, RootEntCnt={root_entries})")
         else:
-            # Both fields are populated, so this is FAT12 or FAT16 — and there
-            # the cluster count IS the defining rule.
+            # The FAT size is in the 16-bit field, so this is FAT12 or FAT16 —
+            # and there the cluster count IS the defining rule.
             self.bits = 12 if clusters < 4085 else 16
         self.root_cluster = struct.unpack_from("<I", bpb, 0x2C)[0] if self.bits == 32 else 0
         self.root_dir_sectors = root_dir_sectors
@@ -538,7 +560,7 @@ def _write_gpt(fh, entries):
 
 
 def _build_esp_image(path, with_bootloader, branded_only=False,
-                     fat32_small_clusters=False):
+                     fat32_small_clusters=False, bogus_root_ent_count=0):
     """Format a FAT image with mtools and optionally drop a bootloader in.
 
     branded_only places the loader at EFI/<id>/grubx64.efi and NOT at the
@@ -567,20 +589,30 @@ def _build_esp_image(path, with_bootloader, branded_only=False,
                        check=True, capture_output=True)
     if not with_bootloader:
         subprocess.run(["mmd", "-i", path, "::/EFI"], check=True, capture_output=True)
-        return
-    payload = path + ".payload"
-    with open(payload, "wb") as fh:
-        fh.write(b"MZ" + b"\x00" * 4094)   # stand-in for a real GRUB binary
-    if branded_only:
-        for d in ("::/EFI", "::/EFI/nubiferos"):
-            subprocess.run(["mmd", "-i", path, d], check=True, capture_output=True)
-        subprocess.run(["mcopy", "-i", path, payload, "::/EFI/nubiferos/grubx64.efi"],
-                       check=True, capture_output=True)
-        return
-    for d in ("::/EFI", "::/EFI/BOOT"):
-        subprocess.run(["mmd", "-i", path, d], check=True, capture_output=True)
-    subprocess.run(["mcopy", "-i", path, payload, "::/EFI/BOOT/BOOTX64.EFI"],
-                   check=True, capture_output=True)
+    else:
+        payload = path + ".payload"
+        with open(payload, "wb") as fh:
+            fh.write(b"MZ" + b"\x00" * 4094)   # stand-in for a real GRUB binary
+        if branded_only:
+            for d in ("::/EFI", "::/EFI/nubiferos"):
+                subprocess.run(["mmd", "-i", path, d], check=True, capture_output=True)
+            subprocess.run(["mcopy", "-i", path, payload, "::/EFI/nubiferos/grubx64.efi"],
+                           check=True, capture_output=True)
+        else:
+            for d in ("::/EFI", "::/EFI/BOOT"):
+                subprocess.run(["mmd", "-i", path, d], check=True, capture_output=True)
+            subprocess.run(["mcopy", "-i", path, payload, "::/EFI/BOOT/BOOTX64.EFI"],
+                           check=True, capture_output=True)
+
+    # LAST, after mtools has finished with the image. Writing a non-zero
+    # BPB_RootEntCnt (0x11) onto a FAT32 volume is out of spec, so mtools would
+    # object to it beforehand; firmware, by contrast, simply ignores the field.
+    # The three early `return`s this replaced are now an if/else chain so this
+    # tail runs on every path rather than only the last one.
+    if bogus_root_ent_count:
+        with open(path, "r+b") as fh:
+            fh.seek(0x11)
+            fh.write(struct.pack("<H", bogus_root_ent_count))
 
 
 def _make_disk(path, esp_payload, root_is_luks1, luks_as_esp=False,
@@ -704,11 +736,31 @@ def selftest():
         # all boots fine — it is a policy violation, not a boot failure — and
         # must not be collapsed into the same NOT BOOTABLE verdict as "the
         # firmware finds nothing to run".
-        unencrypted = os.path.join(tmp, "unencrypted-root.img")
-        _make_disk(unencrypted, good_esp, root_is_luks1=None,
+        # Named with an _img suffix so it does not shadow the module-level
+        # unencrypted() reporter defined above. It did, and while nothing in
+        # selftest() called that function today, any future call added below
+        # this line would have raised "'str' object is not callable".
+        unencrypted_img = os.path.join(tmp, "unencrypted-root.img")
+        _make_disk(unencrypted_img, good_esp, root_is_luks1=None,
                   root_type_guid=LINUX_FS_GUID)
         cases.append(("a bootable but unencrypted disk is BOOTABLE, "
-                      "not NOT BOOTABLE", unencrypted, 3))
+                      "not NOT BOOTABLE", unencrypted_img, 3))
+
+        # A structural FAT32 whose BPB_RootEntCnt is non-zero. Out of spec, but
+        # firmware reads it, and so did the original cluster-count code. Two
+        # earlier shapes of this fix got it wrong: requiring RootEntCnt==0 to
+        # call it FAT32 raised and surfaced as NOT BOOTABLE, and honouring
+        # RootEntCnt for a FAT32's root_dir_sectors shifted data_start by 32
+        # sectors so the loader was never found. This case is what makes either
+        # mistake go red instead of staying green.
+        bogus_rec_esp = os.path.join(tmp, "esp-fat32-bogus-rootent.img")
+        _build_esp_image(bogus_rec_esp, with_bootloader=True,
+                         fat32_small_clusters=True, bogus_root_ent_count=512)
+        bogus_rec = os.path.join(tmp, "fat32-bogus-rootent.img")
+        _make_disk(bogus_rec, bogus_rec_esp, root_is_luks1=True)
+        cases.append(("a FAT32 ESP with a non-zero RootEntCnt is BOOTABLE "
+                      "(FAT32 has no fixed root region; firmware ignores it)",
+                      bogus_rec, 0))
 
         for label, path, expected in cases:
             print(f"\n--- selftest: {label} ---")

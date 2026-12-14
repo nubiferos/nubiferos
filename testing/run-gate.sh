@@ -16,9 +16,13 @@
 #     suite. 4 suites, 167 tests. Proven to discriminate: a Version 1 -> 2
 #     mutation in the credential_process helper turns it red.
 #
-#   * testing/verify-installed-disk.py --selftest — six verdicts over synthetic
+#   * testing/verify-installed-disk.py --selftest — nine verdicts over synthetic
 #     disk layouts (complete UEFI install, ESP with no loader, LUKS carrying the
-#     ESP type GUID, LUKS2 root, short-name-only loader, unpartitioned disk).
+#     ESP type GUID, LUKS2 root, short-name-only loader, unpartitioned disk,
+#     FAT32 under the 65525-cluster threshold, bootable-but-unencrypted, and
+#     FAT32 with a non-zero RootEntCnt). This said "six" while the suite was
+#     reporting 8/8 — the same class of stale claim the file exists to catch,
+#     found by the pr-reviewer persona.
 #     It is in the gate because the disk verifier is itself a subject of
 #     .orchestrator/task.md, and a gate that cannot see the file under change is
 #     the defect this task exists to close.
@@ -42,12 +46,18 @@
 #     gate; putting them here would be adding checks that cannot fail.
 #
 # THE PREREQUISITE TRADE, made deliberately. The disk selftest needs mtools and
-# qemu-img. Absent, it exits 2 — a setup error, not a verdict. This script turns
-# that into exit 1 with COULD NOT RUN printed, never exit 0. Reporting an
+# dosfstools (`mkfs.fat`, for the two FAT32 cases, which need a controlled
+# geometry mformat will not produce). It does NOT need qemu-img, which this said
+# for months: qemu-img is used only by to_raw() when a qcow2 is passed on the
+# command line, a path --selftest never takes.
+#
+# Absent either, the selftest exits 2 — a setup error, not a verdict. This script
+# turns that into exit 1 with COULD NOT RUN printed, never exit 0. Reporting an
 # environment problem as a red gate is a visible, fixable annoyance; reporting it
 # as green is the "could not determine rendered as a verdict" mistake that
-# .orchestrator/task.md is about. Both binaries are present on this host and CI
-# installs mtools explicitly (.github/workflows/component-tests.yml).
+# .orchestrator/task.md is about. Both are present on this host and CI installs
+# `mtools dosfstools` in the same step that runs the selftest
+# (.github/workflows/component-tests.yml).
 #
 # NO `|| true` ANYWHERE, and no `tee` without `pipefail`. A wrapper that swallows
 # its child's status reports success over a red suite; the hub's gate detects that
