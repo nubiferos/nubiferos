@@ -16,7 +16,13 @@
 # variables, so both work with what is already set here. Add a name to take up
 # another pipeline; `doctor` then FAILS until its variables are set, instead of
 # warning about pipelines this repo will never run.
-pipelines: [code, refine]
+#
+# `verify_iso` is this project's OWN pipeline (.orchestrator/pipelines/verify_iso.yaml),
+# not a hub shape: the hub cannot know where this repo's ISO lands or what arguments its
+# boot test takes. A project pipeline overrides a hub one of the same name, so it is
+# deliberately NOT called `code` — that would freeze a copy of the hub's `code` here and
+# this repo would stop receiving hub fixes to it.
+pipelines: [code, refine, verify_iso]
 
 vars:
   # ---- required by the `code` pipeline ----------------------------------------------
@@ -25,39 +31,71 @@ vars:
   task_file:            .orchestrator/task.md
                         # what the work is; read at the plan stage. Committed, because
                         # a run reads committed state from a worktree.
-  test_command:         bash testing/run-component-tests.sh
-                        # Every stdlib unittest suite under components/*/tests, each run
-                        # from inside its own component directory. 4 suites, 167 tests.
+  test_command:         bash testing/run-gate.sh
+                        # The component suites AND verify-installed-disk.py
+                        # --selftest, as one command, because `test_command` is
+                        # one string and this repo's verification is not.
                         #
-                        # VERIFIED BOTH WAYS, because a command that silently tests
-                        # nothing makes every gate pass:
-                        #   clean tree           -> exit 0, "RESULT: PASS"
+                        # WHY NOT `bash testing/run-component-tests.sh` ALONE,
+                        # which this was. It runs only `components/*/tests`. A
+                        # real run of `code` against .orchestrator/task.md hit
+                        # the consequence and the planner named it correctly:
+                        # every file in that task is outside `components/`, so
+                        # verify_red had nothing to go red on and verify_green
+                        # proved only that nothing ELSE broke. It refused to
+                        # repoint the gate mid-run, which was right — the gate
+                        # is this project's to choose, not a running agent's.
+                        #
+                        # Adding the disk-verifier selftest makes exactly one of
+                        # task.md's subjects gateable (item 5,
+                        # testing/verify-installed-disk.py). task.md now says
+                        # which of its items the gate can see and which it
+                        # cannot, instead of implying it covers them all.
+                        #
+                        # VERIFIED BOTH WAYS, because a command that silently
+                        # tests nothing makes every gate pass. Each injection
+                        # was made in an isolated COPY of the tree and the tree
+                        # restored:
+                        #   clean tree                        -> exit 0 GATE: PASS
                         #   Version 1 -> 2 in the credential_process helper
-                        #                        -> exit 1, "RESULT: FAIL"
-                        # That mutation is valid Python and py_compile accepts it, which
-                        # is the whole reason the gate is not the compile sweep.
+                        #                                     -> exit 1 GATE: FAIL
+                        #   a verdict comparison inverted in
+                        #   verify-installed-disk.py          -> exit 1 GATE: FAIL
+                        #   the selftest returning 0 early,
+                        #   printing no verdict count         -> exit 1 GATE: FAIL
+                        # The last one is the gate guarding itself: exit 0 over
+                        # zero verdicts is not a pass, and run-gate.sh requires
+                        # the "SELFTEST PASSED: N/N" line with N > 0.
                         #
-                        # NOT the detected default `python3 -m pytest -q`: it exits 2 on a
-                        # CLEAN tree with six collection errors. Several components each
-                        # hold a package named `tests` and their suites sys.path.insert
-                        # their own src/, so collecting from the repo root dies on
-                        # "No module named 'tests.test_indexer'" before running an
-                        # assertion. As a gate that means verify_green could never be
-                        # reached while verify_red passed trivially.
+                        # NOT the detected default `python3 -m pytest -q`: it
+                        # exits 2 on a CLEAN tree with six collection errors.
+                        # Several components each hold a package named `tests`
+                        # and their suites sys.path.insert their own src/, so
+                        # collecting from the repo root dies on "No module named
+                        # 'tests.test_indexer'" before running an assertion. As
+                        # a gate that means verify_green could never be reached
+                        # while verify_red passed trivially.
                         #
-                        # CI splits testing four ways; three are deliberately excluded
-                        # (reasoning in full at the top of the script):
-                        #   - py_compile sweep: proves files parse. Any logic error still
-                        #     compiles, so red would stay green for the defects the
-                        #     pipeline exists to catch.
-                        #   - verify-installed-disk.py --selftest: needs mtools and tests
-                        #     a disk-forensics tool, not the components under change.
-                        #     Failing for a missing binary reports an environment problem
-                        #     as a code problem.
-                        #   - nubifer-cli pytest+hypothesis: needs typer/rich/pyyaml/
-                        #     hypothesis from pip, which PEP 668 blocks on this host. It
-                        #     would fail for reasons unrelated to the diff. CI installs
-                        #     the deps and runs it there.
+                        # STILL EXCLUDED, with the reasoning in full at the top
+                        # of testing/run-gate.sh:
+                        #   - py_compile sweep: proves files parse. Any logic
+                        #     error still compiles, so red would stay green for
+                        #     exactly the defects the pipeline exists to catch.
+                        #   - nubifer-cli pytest+hypothesis: needs typer/rich/
+                        #     pyyaml/hypothesis from pip, which PEP 668 blocks on
+                        #     this host. It would fail for reasons unrelated to
+                        #     the diff. CI installs the deps and runs it there.
+                        #   - tests/security/*.sh: most assert that a script
+                        #     CONTAINS a string rather than that it behaves.
+                        #     They are task.md's subject, not a trustworthy
+                        #     gate; adding them would be adding checks that
+                        #     cannot fail.
+                        #   - testing/test-install-bootloader.sh: needs root,
+                        #     loop devices and both grub-install platforms. Run
+                        #     it by hand under sudo.
+                        #   - the ISO checks: declared as stages in
+                        #     .orchestrator/pipelines/verify_iso.yaml, where an
+                        #     absent ISO FAILS the stage instead of skipping it.
 
 # How long this project is allowed to produce nothing before the auditor stops a
 # stage. The default is 15 minutes, which is a fact about TYPICAL projects, not

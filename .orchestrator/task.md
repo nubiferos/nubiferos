@@ -17,9 +17,62 @@ direction. A check that cannot fail is worse than no check, and a check that
 reports a finding when it did not run is worse still, because it spends
 attention on a defect that does not exist.
 
-## Scope
+## How this file is scoped, and why it was narrowed
+
+The `code` pipeline's gate is `bash testing/run-gate.sh`. A run's `verify_red`
+must FAIL and its `verify_green` must pass, which only means something for work
+the gate can execute. An earlier version of this file listed five items, none of
+which the gate could see: the gate then ran `components/*/tests` only, so
+`verify_red` had nothing to go red on and `verify_green` proved only that
+nothing else broke. A real run hit exactly that, and the planner refused to
+repoint the gate mid-run — correctly; the gate is this project's to choose, not
+a running agent's.
+
+Two things changed in response, and both are deliberate:
+
+- The gate was widened to `testing/run-gate.sh`, which runs the component suites
+  **and** `testing/verify-installed-disk.py --selftest`. That makes item 5
+  gateable — and only item 5.
+- Everything the gate still cannot execute was moved out of **Scope** into
+  **Out of the gate's reach**, below, with the reason and the way it does get
+  verified. The original item numbers are kept so earlier commits and comments
+  still resolve.
+
+Widening further was considered and rejected. `tests/security/*.sh` mostly
+assert that a script *contains* a string rather than that it behaves; they are
+this task's subject, and putting them in the gate would be adding more checks
+that cannot fail. The reasoning for every inclusion and exclusion is at the top
+of `testing/run-gate.sh`.
+
+## Scope — gateable, and therefore the work a `code` run should do
+
+### 5. `testing/verify-installed-disk.py` — two known residual defects
+
+Gated by `verify-installed-disk.py --selftest`, which `testing/run-gate.sh`
+runs: six verdicts over synthetic disk layouts, proven to go red when a verdict
+comparison is broken. A new case added here is a real failing test at
+`verify_red` and a real passing one at `verify_green`.
+
+- FAT type is inferred from cluster count rather than the BPB, so a genuine
+  FAT32 ESP with fewer than 65525 clusters reads as FAT16 and yields a false NOT
+  BOOTABLE. Not reachable with the 512MiB ESP `partition.conf` declares, but
+  reachable via `mkfs.fat -F32 -s 8` — which is how to build the selftest case.
+- The verdict conflates "would this boot" with "is it encrypted": a bootable but
+  unencrypted disk is reported NOT BOOTABLE. Defensible as policy, wrong as an
+  answer to the question the tool says it answers. Separating them needs a
+  selftest case for each, not one case asserting both.
+
+## Out of the gate's reach — tracked here, verified by hand
+
+Nothing below is work for a `code` run: its `verify_red` cannot go red on any of
+it. Each says how it is verified instead. Leaving them here unmarked, as if a
+green run covered them, is the same defect this task is about.
 
 ### 1. `testing/test-install-bootloader.sh` — assertion 3's reason-grep is too broad
+
+**Not gateable:** needs root, loop devices, `cryptsetup`, and both the
+`x86_64-efi` and `i386-pc` grub-install platforms. Unprivileged it exits 2 as a
+setup error. Verified by running it under `sudo` and recording the output.
 
 Assertion 3 proves `grub-install --target=i386-pc` fails *because* the GPT
 layout has no BIOS boot partition. It matches the failure reason with:
@@ -41,6 +94,12 @@ to eliminate.
 
 ### 2. `testing/test-install-bootloader.sh` — the config-drift guard cannot detect "parsed nothing"
 
+**Not gateable:** same script, same root requirement. The root check at line 78
+runs before the config parsing at line 120, so the parsing cannot be exercised
+on its own without changing the script. Verified under `sudo`, by renaming
+`grubInstallOptions` in a scratch copy of `bootloader.conf` and showing the
+guard now fails.
+
 `read_opts` ends in `print("\n".join(out))`, which emits a single newline for an
 empty list. `mapfile -t` turns that into an array of one empty string, so
 
@@ -54,6 +113,9 @@ it exists to check. Fix is one line (`if out:` before the print, or guard on
 
 ### 3. `configs/security/security-monitor.sh` — a comment states the mechanism incorrectly
 
+**Not gateable, by nature:** no test proves a comment accurate. It is a reading
+fix, verified by a reviewer.
+
 The fix is correct and verified; the comment added alongside it is not. It
 claims a passing check leaves `$x` empty "so `[ -n "$x" ]` fails and the && list
 aborts just the same". That is false: bash exempts a failing *non-final* command
@@ -63,8 +125,11 @@ wrong explanation next to right code is how the next person reintroduces the bug
 
 ### 4. Unverified high-severity findings — confirm before acting
 
-These came from an audit and have NOT been independently reproduced. Reproduce
-each first; do not fix on the strength of the report.
+**Not gateable:** this is reproduction work, not a change with a failing test in
+front of it. The property suites need pytest+hypothesis, which PEP 668 blocks
+here; the workflow and caller findings are static facts, confirmed by grep. Each
+must be reproduced before anything is changed — do not fix on the strength of
+the report.
 
 - The property suites may be green while zero property assertions execute, and
   `test_signing_properties.py:140` may turn a genuine `sign-iso.sh` failure into
@@ -76,23 +141,15 @@ each first; do not fix on the strength of the report.
   both branches of the secret-scan check, against a fixture with no planted
   secret — so detection is never tested in either direction.
 - `testing/verify-iso-contents.sh` may print PASS having compared zero files
-  (`CHECKED` is incremented and echoed but never compared).
+  (`CHECKED` is incremented and echoed but never compared). This one now at
+  least *runs* under `nubifer run verify_iso`, which does not make it correct:
+  a zero-file comparison still prints PASS. Fixing the count guard is the work.
 - `build-iso.yml` computes `VULN_CRITICAL`/`VULN_HIGH` and nothing reads them
   (confirmed: those names appear on exactly two lines, both writes), and the
   step is `continue-on-error` with `grype ... || true`.
 - Seven gating scripts in `scripts/security/` have zero callers (confirmed), so
   `build-iso.yml` calls bare `syft`/`grype` with `|| true` instead of the
   wrappers that would gate.
-
-### 5. `testing/verify-installed-disk.py` — two known residual defects
-
-- FAT type is inferred from cluster count rather than the BPB, so a genuine
-  FAT32 ESP with fewer than 65525 clusters reads as FAT16 and yields a false NOT
-  BOOTABLE. Not reachable with the 512MiB ESP `partition.conf` declares, but
-  reachable via `mkfs.fat -F32 -s 8`.
-- The verdict conflates "would this boot" with "is it encrypted": a bootable but
-  unencrypted disk is reported NOT BOOTABLE. Defensible as policy, wrong as an
-  answer to the question the tool says it answers.
 
 ## Out of scope
 
@@ -108,8 +165,9 @@ each first; do not fix on the strength of the report.
 
 ## Definition of done
 
-- `bash testing/run-component-tests.sh` passes (it is the pipeline's gate).
+- `bash testing/run-gate.sh` passes (it is the `code` pipeline's gate).
 - Every check touched can be shown to fail for the right reason, demonstrated by
-  a mutation or an injected failure, not asserted.
+  a mutation or an injected failure, not asserted. Inject into a copy, confirm
+  the non-zero exit, restore.
 - Anything left unfixed is recorded in `docs/KNOWN_ISSUES.md` with its evidence,
   rather than left as a green tick that means nothing.

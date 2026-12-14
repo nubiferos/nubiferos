@@ -1,0 +1,114 @@
+#!/bin/bash
+# The `code` pipeline's gate, as ONE command — because `test_command` in
+# .orchestrator/project.yaml is one string, and this repo's verification is not.
+#
+# WHAT A GATE IS FOR. The hub runs this twice: at `verify_red` (it MUST fail) and
+# at `verify_green` (it must pass). That only means something if the command can
+# actually go red on the files under change. `testing/run-component-tests.sh`
+# alone runs `components/*/tests` and nothing else, so for work anywhere else in
+# the tree verify_red has nothing to go red on and verify_green proves only that
+# nothing else broke. A planner caught exactly that mid-run and refused to
+# repoint the gate itself, which was right — the gate is this project's to choose.
+#
+# WHAT IT RUNS, and why each one earns its place:
+#
+#   * components/*/tests, via testing/run-component-tests.sh — the behavioural
+#     suite. 4 suites, 167 tests. Proven to discriminate: a Version 1 -> 2
+#     mutation in the credential_process helper turns it red.
+#
+#   * testing/verify-installed-disk.py --selftest — six verdicts over synthetic
+#     disk layouts (complete UEFI install, ESP with no loader, LUKS carrying the
+#     ESP type GUID, LUKS2 root, short-name-only loader, unpartitioned disk).
+#     It is in the gate because the disk verifier is itself a subject of
+#     .orchestrator/task.md, and a gate that cannot see the file under change is
+#     the defect this task exists to close.
+#
+# WHAT IT STILL DOES NOT RUN, stated rather than implied:
+#
+#   * testing/test-install-bootloader.sh — needs root, loop devices, cryptsetup
+#     and both grub-install platforms. It cannot run unprivileged, so it cannot
+#     be a gate; it is not a pipeline stage either, because a stage that always
+#     fails for want of root teaches nothing. Run it by hand under sudo.
+#   * testing/test-iso-boot.sh and testing/verify-iso-contents.sh — need a built
+#     ISO. Declared as stages in .orchestrator/pipelines/verify_iso.yaml, where
+#     `requires` makes an absent ISO FAIL the stage instead of skipping it.
+#   * the py_compile sweep — proves files parse. Any logic error still compiles,
+#     so red would stay green for the defects the pipeline exists to catch.
+#   * the nubifer-cli pytest+hypothesis job — needs typer/rich/pyyaml/hypothesis
+#     from pip, which PEP 668 blocks on this host. CI installs them and runs it
+#     there.
+#   * tests/security/*.sh — most of those assert that a script CONTAINS a string
+#     rather than that it behaves. They are task.md's subject, not a trustworthy
+#     gate; putting them here would be adding checks that cannot fail.
+#
+# THE PREREQUISITE TRADE, made deliberately. The disk selftest needs mtools and
+# qemu-img. Absent, it exits 2 — a setup error, not a verdict. This script turns
+# that into exit 1 with COULD NOT RUN printed, never exit 0. Reporting an
+# environment problem as a red gate is a visible, fixable annoyance; reporting it
+# as green is the "could not determine rendered as a verdict" mistake that
+# .orchestrator/task.md is about. Both binaries are present on this host and CI
+# installs mtools explicitly (.github/workflows/component-tests.yml).
+#
+# NO `|| true` ANYWHERE, and no `tee` without `pipefail`. A wrapper that swallows
+# its child's status reports success over a red suite; the hub's gate detects that
+# shape from the output, and this script must not be the thing it catches. The one
+# `tee` below runs with `set -o pipefail` and reads ${PIPESTATUS[0]} explicitly.
+#
+# Exit: 0 every check ran and passed, 1 anything failed or could not run.
+
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT" || { echo "ERROR: cannot enter repo root $REPO_ROOT" >&2; exit 1; }
+
+status=0
+
+echo "── components/*/tests ──────────────────────────────────────────────────"
+if bash testing/run-component-tests.sh; then
+    echo "   component suites: PASS"
+else
+    echo "   component suites: FAILED"
+    status=1
+fi
+
+echo ""
+echo "── verify-installed-disk.py --selftest ─────────────────────────────────"
+selftest_log="$(mktemp)"
+trap 'rm -f "$selftest_log"' EXIT
+python3 testing/verify-installed-disk.py --selftest 2>&1 | tee "$selftest_log"
+rc="${PIPESTATUS[0]}"
+
+case "$rc" in
+    0)
+        # Exit 0 is not enough. A selftest that stopped printing verdicts — a
+        # refactor that drops cases, an early return — exits 0 having proven
+        # nothing, which is the shape this whole task is about. Require it to
+        # say how many verdicts it checked, and require that number to be > 0.
+        if grep -qE 'SELFTEST PASSED: [1-9][0-9]*/[1-9][0-9]* verdicts correct' "$selftest_log"; then
+            echo "   disk verifier selftest: PASS"
+        else
+            echo "   disk verifier selftest: EXITED 0 WITHOUT REPORTING A VERDICT COUNT" >&2
+            echo "          Exit 0 over no verdicts is not a pass. Expected a line" >&2
+            echo "          'SELFTEST PASSED: N/N verdicts correct' with N > 0." >&2
+            status=1
+        fi
+        ;;
+    2)
+        echo "   disk verifier selftest: COULD NOT RUN (setup error, exit 2)" >&2
+        echo "          A missing prerequisite is not a verdict. Install what it" >&2
+        echo "          named above (mtools, qemu-img) and run the gate again." >&2
+        status=1
+        ;;
+    *)
+        echo "   disk verifier selftest: FAILED (exit $rc)" >&2
+        status=1
+        ;;
+esac
+
+echo ""
+if [ "$status" -ne 0 ]; then
+    echo "GATE: FAIL"
+    exit 1
+fi
+echo "GATE: PASS"
+exit 0

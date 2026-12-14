@@ -1,0 +1,82 @@
+# The checks that need a built ISO, declared as stages. Project-owned.
+#
+# WHY A SEPARATE PIPELINE, AND WHY THIS NAME
+#
+# A project pipeline OVERRIDES the hub's of the same name. Naming this `code.yaml`
+# would freeze a copy of the hub's `code` shape in this repo, and this repo would
+# then stop receiving hub fixes to it — the fork-per-project the hub exists to
+# avoid. `verify_iso` collides with nothing the hub ships (code, refine, course,
+# course_config, investigate, labs, research), so `code` stays the hub's.
+#
+# WHY NOT ONE PIPELINE WITH THE PORTABLE CHECKS IN IT TOO
+#
+# Every stage here is BLOCKED until an ISO exists, and `plan --check` fails the
+# whole pipeline when any stage's `requires` resolves nothing that another stage
+# produces. Bundling the checks that run anywhere with the ones that need an ISO
+# would mean `plan --check` refuses the bundle and the portable checks never run.
+# So they are split by prerequisite:
+#
+#   runs anywhere  -> testing/run-gate.sh, which IS `test_command` in
+#                     ../project.yaml and therefore runs at every verify_red and
+#                     verify_green of the `code` pipeline.
+#   needs an ISO   -> here.
+#
+# An always-blocked pipeline is still worth committing. `nubifer plan verify_iso
+# --check` names exactly what is missing, the checks and their prerequisite are
+# recorded in committed state rather than in somebody's memory, and the moment
+# `make iso` has run it works unchanged. The alternative — leaving these checks
+# undeclared — is how a repo forgets it owns them.
+#
+# WHY `requires` AND NOT A SKIP
+#
+# `requires` globs must resolve BEFORE the stage. Absent, the stage FAILS and
+# stops the run; it is never recorded as "skipped". That is the point. A
+# bootability check that did not run must never be indistinguishable from a
+# passing boot — which is exactly the defect ../task.md exists to close.
+#
+# WHERE THE ISO IS: `output/`, not `build/`. build/ holds the build scripts;
+# build/config.sh sets OUTPUT_DIR="${PROJECT_ROOT}/output" and the Makefile's
+# `clean` removes `work/ output/ iso/`. The glob keys on the `-amd64.iso` suffix
+# because the local build writes NubiferOS-... and CI writes nubiferos-... .
+#
+# WHY THE COMMANDS GO THROUGH A WRAPPER
+#
+# Both underlying scripts take arguments, and a stage cannot supply them: the hub
+# runs a deterministic `command` through `shlex.split` with NO shell
+# (orchestrator/run.py free_command -> run_supervised), so a glob or `$(...)` in
+# a command string is passed as a literal argument and never expands.
+# testing/run-iso-checks.sh resolves the newest ISO under a shell and hands each
+# script the arguments it actually needs. Calling test-iso-boot.sh with no
+# argument makes it exit 2 as a setup error, having tested nothing.
+#
+# Nothing here is metered. Run it as often as you like; it spends nothing.
+#   nubifer plan verify_iso --check     # free, reports what is blocked
+#   nubifer run  verify_iso             # free, needs output/*-amd64.iso
+
+version: 1
+name: verify_iso
+
+budget:
+  # Nothing in this pipeline is a model stage, so this ceiling can never be
+  # reached. The loader requires `budget.max_model_calls` >= 1 regardless.
+  max_model_calls: 1
+
+description: The ISO-dependent checks — build fidelity, then a real QEMU boot
+
+stages:
+  # Fidelity before behaviour: this is the cheap one, and an ISO whose contents
+  # do not match the source it claims to be built from makes any boot result
+  # meaningless. It compares security-critical files inside the squashfs against
+  # the repo at the commit named in the ISO filename.
+  - id: iso_contents
+    kind: deterministic
+    command: "bash testing/run-iso-checks.sh contents"
+    requires: ["output/*-amd64.iso"]
+
+  # Boots the ISO headless under UEFI/OVMF and asserts it reaches a running
+  # Calamares. Slow (7-15 min), so it runs only once fidelity holds.
+  - id: iso_boot
+    kind: deterministic
+    command: "bash testing/run-iso-checks.sh boot"
+    requires: ["output/*-amd64.iso"]
+    requires_green: [iso_contents]
