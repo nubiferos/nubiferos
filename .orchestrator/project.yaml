@@ -12,6 +12,12 @@
 #   nubifer doctor               is this project connected?
 #   nubifer plan <pipeline>      resolve every stage. Free.
 
+# What this project uses the hub FOR. `code` and `refine` need the same three
+# variables, so both work with what is already set here. Add a name to take up
+# another pipeline; `doctor` then FAILS until its variables are set, instead of
+# warning about pipelines this repo will never run.
+pipelines: [code, refine]
+
 vars:
   # ---- required by the `code` pipeline ----------------------------------------------
   project_rules:        CLAUDE.md
