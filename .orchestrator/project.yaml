@@ -1,0 +1,75 @@
+# CloudLinux's own orchestrator settings. Written by `nubifer init`.
+#
+# The hub ships pipeline SHAPES; these are this project's paths. Nothing here is
+# known to the hub — that is what lets one hub clone serve every project without
+# a fork per project.
+#
+# A value marked `detected` was found in this repo and is worth a glance. A value
+# left as `TODO-set-this` is deliberately not a guess: `plan` refuses on it, because an
+# unresolved variable silently becoming a literal is how a run tests nothing and
+# reports success.
+#
+#   nubifer doctor               is this project connected?
+#   nubifer plan <pipeline>      resolve every stage. Free.
+
+vars:
+  # ---- required by the `code` pipeline ----------------------------------------------
+  project_rules:        CLAUDE.md
+                        # detected — injected as authoritative at every stage
+  task_file:            .orchestrator/task.md
+                        # what the work is; read at the plan stage. Committed, because
+                        # a run reads committed state from a worktree.
+  test_command:         bash testing/run-component-tests.sh
+                        # Every stdlib unittest suite under components/*/tests, each run
+                        # from inside its own component directory. 4 suites, 167 tests.
+                        #
+                        # VERIFIED BOTH WAYS, because a command that silently tests
+                        # nothing makes every gate pass:
+                        #   clean tree           -> exit 0, "RESULT: PASS"
+                        #   Version 1 -> 2 in the credential_process helper
+                        #                        -> exit 1, "RESULT: FAIL"
+                        # That mutation is valid Python and py_compile accepts it, which
+                        # is the whole reason the gate is not the compile sweep.
+                        #
+                        # NOT the detected default `python3 -m pytest -q`: it exits 2 on a
+                        # CLEAN tree with six collection errors. Several components each
+                        # hold a package named `tests` and their suites sys.path.insert
+                        # their own src/, so collecting from the repo root dies on
+                        # "No module named 'tests.test_indexer'" before running an
+                        # assertion. As a gate that means verify_green could never be
+                        # reached while verify_red passed trivially.
+                        #
+                        # CI splits testing four ways; three are deliberately excluded
+                        # (reasoning in full at the top of the script):
+                        #   - py_compile sweep: proves files parse. Any logic error still
+                        #     compiles, so red would stay green for the defects the
+                        #     pipeline exists to catch.
+                        #   - verify-installed-disk.py --selftest: needs mtools and tests
+                        #     a disk-forensics tool, not the components under change.
+                        #     Failing for a missing binary reports an environment problem
+                        #     as a code problem.
+                        #   - nubifer-cli pytest+hypothesis: needs typer/rich/pyyaml/
+                        #     hypothesis from pip, which PEP 668 blocks on this host. It
+                        #     would fail for reasons unrelated to the diff. CI installs
+                        #     the deps and runs it there.
+
+# How long this project is allowed to produce nothing before the auditor stops a
+# stage. The default is 15 minutes, which is a fact about TYPICAL projects, not
+# about yours: a suite that runs for 22 minutes without writing a file looks
+# exactly like a hang from outside. Raise it above your slowest quiet stretch.
+#
+# `timeout_minutes` MUST exceed `stall_minutes` or the hub refuses the file — if
+# the hard timeout fires first, the auditor never reaches a verdict and a blocked
+# run reports `hard timeout` instead of what blocked it.
+#
+# `stall_minutes` governs DETERMINISTIC stages — your suite. It does NOT govern
+# model stages: `model_stall_minutes` (default 15) does, because "how long does my
+# suite run silently" and "how long before a working agent produces something" are
+# different numbers. Sharing one let a reviewer that wedged itself in a bad shell
+# loop run for as long as the slowest test suite was allowed to.
+#
+# supervision:
+#   stall_minutes: 40
+#   model_stall_minutes: 15
+#   timeout_minutes: 120
+

@@ -1,0 +1,11 @@
+# Runtime state, written by nubifer-agents. Not settings — do not commit.
+#
+# A run reads COMMITTED state, which is why project.yaml must be committed. These are the
+# opposite: a queue, a lock and per-run records change on every tick, so committing them
+# would dirty the repo constantly and make two machines conflict over whose queue is right.
+queue.json
+worker.lock
+coverage.json
+dashboard.json
+runs/
+reports/
