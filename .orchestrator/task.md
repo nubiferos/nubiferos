@@ -46,7 +46,46 @@ of `testing/run-gate.sh`.
 
 ## Scope — gateable, and therefore the work a `code` run should do
 
-### 8. `testing/verify-iso-contents.sh` can print PASS having compared zero files
+### 8. MOVED OUT OF SCOPE — it cannot be gated by `code`, for a structural reason
+
+Two `code` runs died at `test` on this (max_turns, 18 then 17 denials), and the
+reason is not permissions. **The subject of this item needs an ISO, and an ISO
+can never exist in a `code` run's worktree.** A run builds its worktree from
+committed state; `output/` is gitignored because a 1.08GB artifact does not
+belong in git; so `testing/verify-iso-contents.sh` has nothing to run against in
+there. The test-author correctly reached for `mksquashfs` to BUILD a fixture
+instead — which is why the denials are dominated by it — but building a fake ISO
+inside a worktree to test a real-ISO checker is the wrong shape of test.
+
+This is the same structural fact that forced `verify_iso` to `--in-place`
+(see `.orchestrator/pipelines/verify_iso.yaml`), discovered from the other
+direction.
+
+**Where it belongs instead.** `verify_iso`, which runs `--in-place` against the
+real ISO in `output/`. The seam already exists: the test-author's
+`VERIFY_ISO_MAP_FILE` env var lets `MAP` be supplied from a file, so the
+zero-compare guard can be demonstrated against the genuine v0.1.6 ISO by handing
+it a MAP whose paths the squashfs does not carry. No `mksquashfs`, no fixture
+ISO, no worktree.
+
+**The work itself, unchanged and still worth doing** — but as a `verify_iso`
+concern, demonstrated by `nubifer run verify_iso --in-place`:
+
+- `CHECKED -eq 0` must FAIL (exit 1) with "compared zero files", not PASS.
+- An empty or unparseable `MAP` is a setup error (exit 2): nothing was asked for,
+  so nothing was proven either way.
+- Measured 2026-12-15 against the real ISO: `Checked 11 file(s).` and `PASS: ISO
+  contents faithful to source @ 68638d8`. The comparison genuinely happens, so
+  this is a missing guard against a future layout change, NOT a check that lies
+  today. `KNOWN_ISSUES` item 4 overstates it and should be corrected.
+
+**8b stays in scope** and is gateable, being a comment: `testing/run-gate.sh`'s
+COULD NOT RUN message still tells the operator to install "mtools, qemu-img",
+while the header of that same file now says the selftest needs mtools and
+**dosfstools** and explicitly does NOT need qemu-img. One file, two contradictory
+claims, and the operator only ever sees the wrong one.
+
+### 8-ORIGINAL (superseded by the above)
 
 This is KNOWN_ISSUES item 4's fourth bullet, promoted to Scope because it is now
 reachable: a released ISO (`NubiferOS-0.1.6-20260719-68638d8-amd64.iso`, build
