@@ -375,6 +375,115 @@ EOF
     else
         log_fail "Secret scanning script errored (exit ${dirty_exit}) setting up the dirty-repo case -- not a detection verdict either way"
     fi
+
+    # task.md item 11a: secret-scan.sh captures gitleaks' exit status into
+    # `exit_code` and never reads it (SC2034), discards stderr
+    # unconditionally, and falls back to a finding count of 0 whenever the
+    # JSON report is missing or fails to parse. The net effect, measured by
+    # the reviewer and reproduced in the plan: a gitleaks run that could not
+    # even load its config still prints "No secrets found!" and exits 0.
+    #
+    # The fixture is a TOML file that cannot be parsed by any config loader
+    # -- an unterminated table header -- passed as --config over the SAME
+    # dirty-repo fixture direction 2 already proved gitleaks detects when its
+    # config loads cleanly. If secret-scan.sh read gitleaks' real exit
+    # status here, a config load failure is a scanner error (exit 2), not a
+    # clean scan (exit 0). Asserting the exit code alone would not be enough:
+    # a script that prints the success banner and then exits nonzero for an
+    # unrelated reason would also satisfy "exit code is not 0", so the
+    # success banner's absence is asserted too.
+    cat > "${TEMP_DIR}/invalid-gitleaks.toml" << 'EOF'
+[[rules
+id = "unterminated table header, not valid TOML"
+EOF
+
+    set +e
+    invalid_config_output=$("${SECURITY_SCRIPTS}/secret-scan.sh" \
+            --path "${TEMP_DIR}/dirty-repo" \
+            --config "${TEMP_DIR}/invalid-gitleaks.toml" \
+            --output "${TEMP_DIR}/secret-output-invalid-config" 2>&1)
+    invalid_config_exit=$?
+    set -e
+
+    if [ "${invalid_config_exit}" -eq 0 ]; then
+        log_fail "Secret scanning exited 0 with an unparseable --config file (gitleaks' failure to load its config was silently reported as a clean scan)"
+    elif echo "${invalid_config_output}" | grep -q "No secrets found"; then
+        log_fail "Secret scanning printed the clean-scan success banner even though it exited ${invalid_config_exit} on an unparseable --config file"
+    else
+        log_pass "Secret scanning reports an error (not a clean scan) when --config names an unparseable TOML file"
+    fi
+
+    # task.md item 11b: --config is appended to gitleaks' argv only
+    # `if [[ -f "$CONFIG_PATH" ]]`, with no else branch -- a typo in the
+    # path is swallowed and gitleaks silently falls back to its bundled
+    # default ruleset, which does not include any of NubiferOS's five custom
+    # rules (aws-credential-export among them). A --config that names a path
+    # that does not exist at all must be a setup error (exit 2), distinct
+    # from both "no findings" (0) and "findings found" (1) -- conflating it
+    # with either verdict means a typo'd path reports a verdict about rules
+    # that were never loaded.
+    set +e
+    "${SECURITY_SCRIPTS}/secret-scan.sh" \
+            --path "${TEMP_DIR}/dirty-repo" \
+            --config "${TEMP_DIR}/does-not-exist/gitleaks.toml" \
+            --output "${TEMP_DIR}/secret-output-missing-config" \
+            --quiet
+    missing_config_exit=$?
+    set -e
+
+    if [ "${missing_config_exit}" -eq 2 ]; then
+        log_pass "Secret scanning exits 2 (setup error) when --config names a file that does not exist"
+    else
+        log_fail "Secret scanning exited ${missing_config_exit} (expected 2) when --config named a nonexistent file -- a missing custom-rules file must not silently fall back to gitleaks' bundled defaults"
+    fi
+
+    # task.md item 11c: secret-scan.sh passes $SCAN_PATH straight through to
+    # `gitleaks dir`, so the `File` field gitleaks records -- and therefore
+    # [allowlist].paths matching in security/gitleaks.toml -- reflects the
+    # path AS GITLEAKS WALKED IT. security/gitleaks.toml's allowlist entries
+    # are unanchored regexes ('''mock.*''' among them), so when the caller
+    # passes an absolute --path whose parent directory happens to contain
+    # "mock", the allowlist matches on that parent segment and the finding
+    # is dropped -- even though the finding is in a file the caller never
+    # asked to have allowlisted. The reviewer measured this exact case:
+    # identical leaked-creds.sh content scanned under a "mock-parent" parent
+    # vs. a neutral parent gave 0 findings and 2 findings respectively.
+    #
+    # The fixture below plants the identical secret from direction 2 inside
+    # "mock-parent/scan-root" and scans with an ABSOLUTE --path (the
+    # integration suite's own convention -- TEMP_DIR is itself absolute),
+    # exactly as the reviewer's reproduction did. Fixed behaviour (per the
+    # plan's step 4: scan as `cd "$SCAN_PATH" && gitleaks dir .`, which
+    # makes the File field relative to --path) must find it; the parent
+    # directory name is incidental to the scanned path once the wrapper cds
+    # into it, so it can no longer match an allowlist path entry.
+    mkdir -p "${TEMP_DIR}/mock-parent/scan-root"
+    cat > "${TEMP_DIR}/mock-parent/scan-root/leaked-creds.sh" << 'EOF'
+#!/bin/bash
+export AWS_SECRET_ACCESS_KEY=zK9mQ2vLpN7hT4wXsRfBdC6eYaJ3oGu8iEtMnHqW
+EOF
+
+    set +e
+    "${SECURITY_SCRIPTS}/secret-scan.sh" \
+            --path "${TEMP_DIR}/mock-parent/scan-root" \
+            --output "${TEMP_DIR}/secret-output-mock-parent" \
+            --quiet
+    mock_parent_exit=$?
+    set -e
+
+    if [ "${mock_parent_exit}" -eq 1 ]; then
+        if [ -f "${TEMP_DIR}/secret-output-mock-parent/secrets.json" ] && \
+           jq -e 'any(.[]; .RuleID == "aws-credential-export")' \
+                "${TEMP_DIR}/secret-output-mock-parent/secrets.json" >/dev/null 2>&1; then
+            log_pass "Secret scanning detects a planted secret even when --path's parent directory name matches an unanchored allowlist entry (e.g. mock-parent)"
+        else
+            log_fail "Secret scanning exited 1 under a mock-parent --path but secrets.json carries no aws-credential-export finding"
+        fi
+    elif [ "${mock_parent_exit}" -eq 0 ]; then
+        log_fail "Secret scanning did not detect the planted AWS credential export when --path's parent directory name matches an unanchored allowlist entry (exit 0 under .../mock-parent/scan-root, where the same content scanned without a 'mock' ancestor is detected) -- the wrapper's path form disagrees with CI's"
+    else
+        log_fail "Secret scanning script errored (exit ${mock_parent_exit}) setting up the mock-parent case -- not a detection verdict either way"
+    fi
 else
     log_skip "Secret scanning (gitleaks not installed)"
 fi

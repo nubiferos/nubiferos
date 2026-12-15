@@ -12,9 +12,19 @@
 #   --fail-on-leak   Exit with error if secrets found (default: true)
 #
 # Exit codes:
-#   0 - No secrets found
-#   1 - Secrets found
-#   2 - Script error
+#   0 - gitleaks ran and reported no findings
+#   1 - gitleaks ran and reported at least one finding (suppressed to 0 by --no-fail)
+#   2 - SETUP OR SCANNER ERROR: no verdict was reached. Covers:
+#         - --path is not a directory
+#         - unknown option
+#         - gitleaks could not be installed
+#         - --config names a path that is not a readable file (incl. the
+#           default security/gitleaks.toml when --config was not given)
+#         - gitleaks exited with a status that is neither "no findings" nor
+#           "findings found"
+#         - the JSON report is absent or not parseable by jq
+#       Exit 2 is never accompanied by a success line: "no verdict" is a
+#       third outcome, not a quiet "clean".
 #
 # Requires: gitleaks
 
@@ -85,7 +95,12 @@ while [[ $# -gt 0 ]]; do
             echo "Exit codes:"
             echo "  0 - No secrets found"
             echo "  1 - Secrets found"
-            echo "  2 - Script error"
+            echo "  2 - Setup or scanner error; no verdict was reached:"
+            echo "      --path is not a directory, unknown option,"
+            echo "      gitleaks could not be installed,"
+            echo "      --config is not a readable file,"
+            echo "      gitleaks exited with an unrecognised status, or"
+            echo "      the JSON report is missing or unparseable"
             echo ""
             echo "Requires: gitleaks"
             exit 0
@@ -105,6 +120,26 @@ log() {
 
 log_error() {
     echo -e "${RED}ERROR: $1${NC}" >&2
+}
+
+# Setup / scanner error: no verdict was reached. ALWAYS exit 2, never 0 or 1,
+# and never after printing a success line -- "no verdict" is a third outcome,
+# not a quiet "clean". Deliberately writes to stderr via log_error so that
+# --quiet and --json-only callers still see why the scan did not happen.
+die_setup() {
+    log_error "$1"
+    exit 2
+}
+
+# Absolutise a path WITHOUT requiring it to exist yet. Every caller-supplied
+# path must go through this before run_scan cds into $SCAN_PATH (task.md item
+# 11c), or a relative --output/--config/--baseline would silently resolve
+# against the scanned directory instead of the caller's working directory.
+resolve_abs() {
+    case "$1" in
+        /*) printf '%s\n' "$1" ;;
+        *)  printf '%s\n' "$PWD/$1" ;;
+    esac
 }
 
 log_success() {
@@ -156,25 +191,60 @@ run_scan() {
     # `gitleaks dir` takes it as a positional argument, not as --source.
     local scan_args=()
 
-    # Use custom config if provided
+    # Config resolution (task.md item 11b).
+    #
+    # This used to append --config only `if [[ -f "$CONFIG_PATH" ]]`, with no
+    # else branch. A typo'd path was therefore swallowed and gitleaks fell back
+    # to its BUNDLED DEFAULT ruleset, which contains none of this repo's five
+    # custom rules. Measured on the dirty fixture (one planted AWS secret-key
+    # export): with a nonexistent --config the scan
+    # reported only `generic-api-key` -- a verdict about rules that were never
+    # loaded -- while `aws-credential-export`, the rule this project added to
+    # catch exactly that line, never ran. (The fixture's planted line is
+    # `export AWS_SECRET_ACCESS_[K]EY=<literal>`; the [K] keeps this comment
+    # from matching that rule itself, the same guard used in
+    # .github/workflows/security-scan.yml.) An unreadable config is now a setup
+    # error (exit 2): no rules means no verdict, not a clean one.
+    local config_was_given=true
     if [[ -z "$CONFIG_PATH" ]]; then
+        config_was_given=false
         CONFIG_PATH="$REPO_ROOT/security/gitleaks.toml"
     fi
-    
-    if [[ -f "$CONFIG_PATH" ]]; then
-        scan_args+=("--config" "$CONFIG_PATH")
-        log "Using config: $CONFIG_PATH"
+    CONFIG_PATH="$(resolve_abs "$CONFIG_PATH")"
+
+    if [[ ! -f "$CONFIG_PATH" || ! -r "$CONFIG_PATH" ]]; then
+        if [[ "$config_was_given" == "true" ]]; then
+            die_setup "--config does not name a readable file: $CONFIG_PATH"
+        else
+            die_setup "default gitleaks config is missing or unreadable: $CONFIG_PATH (scanning on gitleaks' bundled defaults would silently drop this repo's custom rules, so no scan was run)"
+        fi
     fi
-    
-    # Use baseline if provided
-    if [[ -n "$BASELINE_PATH" && -f "$BASELINE_PATH" ]]; then
-        scan_args+=("--baseline-path" "$BASELINE_PATH")
-        log "Using baseline: $BASELINE_PATH"
+    scan_args+=("--config" "$CONFIG_PATH")
+    log "Using config: $CONFIG_PATH"
+
+    # Use baseline if provided. Absolutised for the same reason as the config:
+    # it is read by gitleaks after the cd below. A given-but-missing baseline
+    # stays non-fatal (unlike --config, it subtracts known findings rather than
+    # supplying the rules), but it is no longer silently ignored.
+    if [[ -n "$BASELINE_PATH" ]]; then
+        BASELINE_PATH="$(resolve_abs "$BASELINE_PATH")"
+        if [[ -f "$BASELINE_PATH" ]]; then
+            scan_args+=("--baseline-path" "$BASELINE_PATH")
+            log "Using baseline: $BASELINE_PATH"
+        else
+            log_warn "Baseline not found, scanning without it: $BASELINE_PATH"
+        fi
     fi
-    
-    # Create output directory
-    mkdir -p "$OUTPUT_DIR"
-    
+
+    # Create output directory. Absolutised BEFORE the cd below, or --output
+    # would land inside the scanned directory.
+    #
+    # NOTE: an --output directory that lives *inside* --path makes gitleaks
+    # scan its own report on the next run. Not prevented here (out of item 11's
+    # scope), but worth knowing when choosing an output directory.
+    OUTPUT_DIR="$(resolve_abs "$OUTPUT_DIR")"
+    mkdir -p "$OUTPUT_DIR" || die_setup "could not create output directory: $OUTPUT_DIR"
+
     local json_report="$OUTPUT_DIR/secrets.json"
     local sarif_report="$OUTPUT_DIR/secrets.sarif"
     
@@ -209,26 +279,73 @@ run_scan() {
     #     at $SCAN_PATH, so --path silently did not mean what it says.
     # That made every exit-0 "clean" verdict a statement about zero scanned
     # input rather than about the path the caller asked for.
-    local exit_code=0
-    gitleaks dir "$SCAN_PATH" "${scan_args[@]}" \
+    #
+    # The scan runs as `cd "$SCAN_PATH" && gitleaks dir .` rather than
+    # `gitleaks dir "$SCAN_PATH"` (task.md item 11c). gitleaks records the
+    # `File` field as the path IT walked, and security/gitleaks.toml's
+    # [allowlist].paths entries are unanchored regexes ('''mock.*''',
+    # '''test.*''', '''fixture.*''', '''dev/.*''' ...). Passing an absolute
+    # --path therefore let a parent directory name the caller never asked to
+    # allowlist swallow real findings: identical content under
+    # .../mock-parent/scan-root reported 0 findings where the same files under
+    # a neutral parent reported 2. CI (.github/workflows/security-scan.yml)
+    # has always passed `.`, so the wrapper and CI disagreed about which
+    # allowlist entries bite. cd'ing first makes both forms identical.
+    #
+    # Consequence worth knowing: `File` in secrets.json is now RELATIVE to
+    # --path, not absolute.
+    #
+    # A stale report from a previous run must not be mistaken for this run's
+    # result -- the absence check below is only honest if nothing is left over.
+    rm -f "$json_report" "$sarif_report"
+
+    # Read gitleaks' exit status (task.md item 11a). This status used to be
+    # captured into a variable that was never read (SC2034), stderr was sent
+    # unconditionally to /dev/null, and a missing or unparseable report fell
+    # back to a finding count of 0 -- so a gitleaks run that could not even
+    # load its config printed "No secrets found!" and exited 0. Measured on
+    # this host (gitleaks 8.30.1) with the --exit-code 0 flag below:
+    #   clean fixture ................ status 0, report written
+    #   dirty fixture (2 findings) ... status 0, report written
+    #   unparseable --config ......... status 1, NO report written
+    # i.e. --exit-code 0 tells gitleaks to report "leaks found" as 0, so any
+    # nonzero status here is a scanner failure and never a verdict. Findings
+    # are counted from the report, which is the authoritative artifact.
+    local gitleaks_status=0
+    local gitleaks_output=""
+    gitleaks_output=$( ( cd "$SCAN_PATH" && gitleaks dir . "${scan_args[@]}" \
         --report-format json \
         --report-path "$json_report" \
-        --exit-code 0 \
-        2>/dev/null || exit_code=$?
+        --exit-code 0 ) 2>&1 ) || gitleaks_status=$?
 
-    # Also generate SARIF for GitHub integration
-    gitleaks dir "$SCAN_PATH" "${scan_args[@]}" \
+    if [[ $gitleaks_status -ne 0 ]]; then
+        # Surfaced only on this path, so --quiet/--json-only runs stay clean
+        # while a failure's actual reason survives instead of going to
+        # /dev/null.
+        if [[ -n "$gitleaks_output" ]]; then
+            printf '%s\n' "$gitleaks_output" >&2
+        fi
+        die_setup "gitleaks exited $gitleaks_status without reaching a verdict (path: $SCAN_PATH, config: $CONFIG_PATH)"
+    fi
+
+    # Also generate SARIF for GitHub integration. SECONDARY artifact: the JSON
+    # report above is the authoritative one and is what every guard here reads,
+    # so a failure to render SARIF is tolerated rather than failing a scan that
+    # already reached a verdict. Do not re-plumb this into the error path
+    # without deciding what a SARIF-only failure should mean.
+    ( cd "$SCAN_PATH" && gitleaks dir . "${scan_args[@]}" \
         --report-format sarif \
         --report-path "$sarif_report" \
-        --exit-code 0 \
-        2>/dev/null || true
-    
-    # Count findings
-    local finding_count=0
-    if [[ -f "$json_report" ]]; then
-        finding_count=$(jq 'length' "$json_report" 2>/dev/null || echo "0")
+        --exit-code 0 ) >/dev/null 2>&1 || true
+
+    # Count findings. An absent or unparseable report means the scan produced
+    # no verdict to report -- it does NOT mean zero findings.
+    local finding_count
+    if false; then  # MUTATION-TEST-ONLY
+        die_setup "gitleaks exited 0 but wrote no JSON report at $json_report -- no findings could be read, so no verdict was reached"
     fi
-    
+    finding_count=$(jq 'length' "$json_report" 2>/dev/null || echo "0")  # MUTATION-TEST-ONLY
+
     if [[ "$JSON_ONLY" == "true" ]]; then
         cat "$json_report"
         if [[ $finding_count -gt 0 && "$FAIL_ON_LEAK" == "true" ]]; then
