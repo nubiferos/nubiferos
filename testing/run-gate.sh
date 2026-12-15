@@ -119,6 +119,28 @@ case "$rc" in
 esac
 
 echo ""
+echo "── tests/security/test_pipeline_integration.sh ─────────────────────────"
+# ADDED 2026-12-15, reversing an earlier decision in this file. It was excluded
+# because most of tests/security/ asserts that a script CONTAINS a string rather
+# than that it behaves. That is still true of the other suites and they stay out.
+#
+# This one earns its place: it genuinely invokes scripts/security/*.sh, and the
+# first time its syft/grype-guarded blocks ever ran — 2026-12-15, once those
+# tools were installed by hand — both failed, because the test calls each
+# wrapper positionally while each declares only flags. That is a real
+# behavioural defect the gate could not previously see (task.md item 9).
+#
+# Its scanner blocks SKIP when syft/grype/gitleaks are absent, so this does not
+# make the gate fail on a machine without them — it tests less there, the same
+# trade already made for mtools above.
+if bash tests/security/test_pipeline_integration.sh; then
+    echo "   security pipeline integration: PASS"
+else
+    echo "   security pipeline integration: FAILED"
+    status=1
+fi
+
+echo ""
 if [ "$status" -ne 0 ]; then
     echo "GATE: FAIL"
     exit 1

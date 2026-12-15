@@ -46,6 +46,48 @@ of `testing/run-gate.sh`.
 
 ## Scope — gateable, and therefore the work a `code` run should do
 
+### 9. Two checks call their scripts with an interface those scripts do not have
+
+Found 2026-12-15, the first time these have ever executed. They fail.
+
+`tests/security/test_pipeline_integration.sh` invokes both wrappers
+positionally:
+
+    "${SECURITY_SCRIPTS}/generate-sbom.sh" "${TEMP_DIR}/mock-system" "${TEMP_DIR}/sbom"
+    "${SECURITY_SCRIPTS}/vuln-scan.sh"     "${TEMP_DIR}/test-sbom.json" "${TEMP_DIR}/vuln-report"
+
+Neither script accepts positional arguments. `generate-sbom.sh --help` declares
+`--chroot PATH` / `--output DIR`; `vuln-scan.sh --help` declares `--sbom PATH` /
+`--output DIR` / `--threshold LVL`. So both calls fail, the suite reports
+`SBOM generation script failed` and `Vulnerability scan script failed`, and the
+run ends `Passed: 21  Failed: 2`.
+
+This is the same defect as the Calamares `args` key recorded in CLAUDE.md: a
+caller using an interface the callee never implemented.
+
+**WHY IT WAS INVISIBLE, which is the interesting part.** Both blocks are guarded
+by `command -v syft` / `command -v grype`. CI deliberately does not install
+either — `security-scan.yml:204-206` says so outright, "let the heavier scanners
+stay skipped rather than pretending the skips are passes" — and they were absent
+on this host too until today. So the code inside those guards has never run
+anywhere, in CI or locally, since it was written. The skip was honest; nobody
+ever checked that what it skipped was correct.
+
+A third species of the defect this task is about: not a check that passes
+wrongly, but one that has never executed and fails the moment it does.
+
+- Fix both call sites to use the flags each script declares.
+- The assertions after them (`-f .../sbom-cyclonedx.json`,
+  `-f .../vuln-report.json`) must be checked against what the scripts actually
+  write, not against the names the test currently guesses.
+- Do NOT make the guards unconditional. Absent scanners must still skip — that
+  policy is right, and `security-scan.yml`'s comment explains why.
+
+Gateable because syft, grype and gitleaks are system binaries in `/usr/local/bin`
+that a worktree inherits from PATH, unlike an ISO in a gitignored directory.
+`test_command` is widened to include this suite in the same commit, so
+`verify_red` has something real to go red on.
+
 ### 8. MOVED OUT OF SCOPE — it cannot be gated by `code`, for a structural reason
 
 Two `code` runs died at `test` on this (max_turns, 18 then 17 denials), and the
