@@ -49,9 +49,33 @@
 # script the arguments it actually needs. Calling test-iso-boot.sh with no
 # argument makes it exit 2 as a setup error, having tested nothing.
 #
+# MUST BE RUN WITH `--in-place`. Learned by running it (2026-12-15), and the
+# failure is worth recording because `plan --check` does not predict it:
+#
+#   nubifer run verify_iso
+#   ✗ stage 'iso_contents' requires ['output/*-amd64.iso'], which do not exist
+#     in /tmp/nubifer-work-ui_9ux21/tree.
+#
+# A run builds its worktree from COMMITTED state, and `output/` is in .gitignore
+# — as it must be; a 1.08GB ISO does not belong in git. So the artifact this
+# pipeline exists to check can never appear in a worktree, and `requires` is
+# evaluated there. `--in-place` runs in the project's own checkout, where the
+# ISO actually is.
+#
+# That is safe HERE and would not be safe for `code`: every stage below is
+# deterministic and read-only. Nothing writes to the tree, so the "no way to undo
+# the run" warning on --in-place has nothing to undo. A pipeline with a model
+# stage should keep its worktree.
+#
+# NOTE A DISAGREEMENT between plan and run, reported to the hub: `plan --check`
+# resolves `requires` against the PROJECT workspace, so with the ISO present it
+# prints "Ready to start" and exits 0 — then the run refuses, because it resolves
+# the same glob against the worktree. The free check that exists to predict the
+# run does not predict this one.
+#
 # Nothing here is metered. Run it as often as you like; it spends nothing.
-#   nubifer plan verify_iso --check     # free, reports what is blocked
-#   nubifer run  verify_iso             # free, needs output/*-amd64.iso
+#   nubifer plan verify_iso --check          # free; see the caveat above
+#   nubifer run  verify_iso --in-place       # free, needs output/*-amd64.iso
 
 version: 1
 name: verify_iso
