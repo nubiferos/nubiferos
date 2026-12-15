@@ -122,9 +122,26 @@ Architecture: amd64
 Version: 8.32-4
 EOF
 
-if command -v syft &>/dev/null; then
-    if "${SECURITY_SCRIPTS}/generate-sbom.sh" "${TEMP_DIR}/mock-system" "${TEMP_DIR}/sbom" 2>/dev/null; then
-        if [ -f "${TEMP_DIR}/sbom/sbom-cyclonedx.json" ]; then
+# generate-sbom.sh takes flags, not positional arguments: a positional argument
+# falls through to its `*)` case and exits 1 with "Unknown option: ...", which is
+# how this check failed every time it ran. It also hard-depends on jq (it exits
+# when jq is absent), so the guard checks jq too -- otherwise a host without jq
+# reports a defect in the script instead of skipping.
+#
+# --version pins the output filename. Without it the prefix comes from
+# brand/brand.conf's BRAND_VERSION, so the asserted name would drift every
+# release cycle. The name asserted below is the one the script actually writes
+# ("$OUTPUT_DIR/${output_prefix}.sbom.json"), not a guess at one.
+#
+# No 2>/dev/null on the call: suppressing its diagnostics is what let a script
+# that rejected its arguments outright look like a scan that merely failed.
+if command -v syft >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    if "${SECURITY_SCRIPTS}/generate-sbom.sh" \
+            --chroot "${TEMP_DIR}/mock-system" \
+            --output "${TEMP_DIR}/sbom" \
+            --version "test" \
+            --quiet; then
+        if [ -f "${TEMP_DIR}/sbom/nubiferos-test.sbom.json" ]; then
             log_pass "SBOM generation produces CycloneDX output"
         else
             log_fail "SBOM generation did not produce CycloneDX output"
@@ -133,7 +150,7 @@ if command -v syft &>/dev/null; then
         log_fail "SBOM generation script failed"
     fi
 else
-    log_skip "SBOM generation (syft not installed)"
+    log_skip "SBOM generation (syft or jq not installed)"
 fi
 
 # =============================================================================
@@ -142,9 +159,29 @@ fi
 echo ""
 echo "--- Test 4: Vulnerability Scanning ---"
 
-if command -v grype &>/dev/null; then
+# Same positional-argument defect as Test 3: vuln-scan.sh exits 2 on a positional
+# argument. The guard requires more than the binary, because `command -v grype`
+# being true says nothing about whether grype can actually scan:
+#
+#   * jq -- vuln-scan.sh exits when jq is absent.
+#   * `grype db status` -- grype with no vulnerability database exits non-zero
+#     ("database does not exist", "Status: invalid"), so the scan either stalls
+#     on a multi-hundred-MB download or dies, and the check would report a
+#     defect that does not exist. A grype that cannot reach a database IS an
+#     absent scanner for this test's purpose, so it skips -- naming the missing
+#     prerequisite, so the skip can never be misread as a pass.
+#
+# The fixture is named test.sbom.json, not test-sbom.json, because vuln-scan.sh
+# derives its output prefix with `basename "$SBOM_PATH" .sbom.json`; the strip
+# only fires on a .sbom.json suffix, so test-sbom.json would have produced
+# test-sbom.json.vulns.json.
+#
+# Only .vulns.json is asserted. .vulns.raw.json is an intermediate that the
+# script deletes before it exits, so asserting it would fail on a good scan.
+if command -v grype >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 \
+        && grype db status >/dev/null 2>&1; then
     # Create a minimal SBOM for testing
-    cat > "${TEMP_DIR}/test-sbom.json" << 'EOF'
+    cat > "${TEMP_DIR}/test.sbom.json" << 'EOF'
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.4",
@@ -159,22 +196,27 @@ if command -v grype &>/dev/null; then
 }
 EOF
     
-    if "${SECURITY_SCRIPTS}/vuln-scan.sh" "${TEMP_DIR}/test-sbom.json" "${TEMP_DIR}/vuln-report" 2>/dev/null; then
-        if [ -f "${TEMP_DIR}/vuln-report/vuln-report.json" ]; then
+    if "${SECURITY_SCRIPTS}/vuln-scan.sh" \
+            --sbom "${TEMP_DIR}/test.sbom.json" \
+            --output "${TEMP_DIR}/vuln-report" \
+            --quiet; then
+        if [ -f "${TEMP_DIR}/vuln-report/test.vulns.json" ]; then
             log_pass "Vulnerability scan produces JSON output"
         else
             log_fail "Vulnerability scan did not produce output"
         fi
     else
-        # Script may exit non-zero if vulns found, check if output exists
-        if [ -f "${TEMP_DIR}/vuln-report/vuln-report.json" ]; then
+        # Script exits 1 when findings are above threshold, which is not a
+        # failure of the scan -- but the output file must exist either way,
+        # otherwise the scan did not run.
+        if [ -f "${TEMP_DIR}/vuln-report/test.vulns.json" ]; then
             log_pass "Vulnerability scan produces JSON output (with findings)"
         else
             log_fail "Vulnerability scan script failed"
         fi
     fi
 else
-    log_skip "Vulnerability scanning (grype not installed)"
+    log_skip "Vulnerability scanning (grype, jq, or grype vulnerability DB unavailable)"
 fi
 
 # =============================================================================
@@ -245,10 +287,28 @@ if command -v gitleaks &>/dev/null; then
     mkdir -p "${TEMP_DIR}/test-repo"
     echo "normal code here" > "${TEMP_DIR}/test-repo/clean.py"
     
-    if "${SECURITY_SCRIPTS}/secret-scan.sh" "${TEMP_DIR}/test-repo" "${TEMP_DIR}/secret-report.json" 2>/dev/null; then
-        log_pass "Secret scanning completes on clean repo"
+    # Third instance of the positional-argument defect: secret-scan.sh exits 2
+    # on a positional argument. This one did not show up in the failure count,
+    # because log_pass was called on BOTH branches -- the script printed
+    # "Unknown option: .../test-repo", exited 2, and the check reported PASS.
+    # The failure branch is a real log_fail now: secret-scan.sh documents exit
+    # 0 = no secrets, 1 = secrets found, 2 = script error, and this fixture is
+    # a deliberately clean repo, so anything but 0 is a genuine failure.
+    #
+    # --output takes a DIRECTORY, not a report filename; the script writes
+    # secrets.json and secrets.sarif into it. Asserting secrets.json proves the
+    # scan actually ran, rather than that a script merely exited 0.
+    if "${SECURITY_SCRIPTS}/secret-scan.sh" \
+            --path "${TEMP_DIR}/test-repo" \
+            --output "${TEMP_DIR}/secret-output" \
+            --quiet; then
+        if [ -f "${TEMP_DIR}/secret-output/secrets.json" ]; then
+            log_pass "Secret scanning completes on clean repo"
+        else
+            log_fail "Secret scanning produced no JSON report"
+        fi
     else
-        log_pass "Secret scanning completes (may have findings)"
+        log_fail "Secret scanning script failed on a clean repo"
     fi
 else
     log_skip "Secret scanning (gitleaks not installed)"

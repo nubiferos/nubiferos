@@ -1,143 +1,100 @@
-# Tests written — stage `test` (pipeline `code`)
+# Tests written — stage `test` (pipeline `code`) — item 9, plus 8b
 
-Scope: `.orchestrator/plan.md`'s items **9** (incl. **9c**) and **8b** only.
-(This file previously held a report from an earlier round on this same
-branch, covering task.md items 6/7 in `testing/verify-installed-disk.py`.
-That round is done and committed — `git log` shows `c6322d6` "task+gate:
-item 9" and `8da7aa0` "checkpoint: stage plan of code" on top of it — and is
-out of this round's scope. This is a fresh report for the current plan.)
+## Scope note
+
+This plan replaces the item-7 plan and its matching `tests-written.md`; nothing here
+inherits from that report. Read in full, `.orchestrator/plan.md` is explicit about what
+this stage needs to do, and it is not "write a new failing test":
+
+> "The red is real and already present... `Passed: 21  Failed: 2`... these two failures
+> are the gate's only red... `verify_red` already has something genuine to go red on; **no
+> new test is needed to manufacture failure**. **The implement stage's job** is to make it
+> green for the right reason." (measurement 1, emphasis mine)
+
+That sentence names which stage owns the work in the plan's "Files to touch" table
+(`tests/security/test_pipeline_integration.sh`, `testing/run-gate.sh`,
+`docs/KNOWN_ISSUES.md`) — the implement stage, not this one. It also explains *why* this
+stage must not pre-empt that: the three broken call sites in
+`tests/security/test_pipeline_integration.sh` (Tests 3, 4, 6) fail because the **test
+file**, not the production scripts, calls them wrong (positional args against a flags-only
+CLI). The production scripts (`generate-sbom.sh`, `vuln-scan.sh`, `secret-scan.sh`) are
+already correct — the plan's "Will NOT do" section forbids touching them. If I corrected
+the test file's call sites myself, in this stage, the suite would go **green immediately**
+on the next run, because nothing is actually broken in the thing under test. `verify_red`
+would then fail its own check ("assert the test command fails"), for the single worst
+reason that check exists to catch: a fix landing before the red that justifies it. So I
+did not touch the test file, `testing/run-gate.sh`, or `docs/KNOWN_ISSUES.md` — all three
+stay exactly as the plan's "Files to touch" table found them, for the implement stage to
+edit next.
 
 ## Test files written
 
-**None.** Explanation below; this is a deliberate "skip and report why," not
-an oversight.
+None. No new test file, and no edit to an existing test file.
 
-## Why no new test file was created
+## Reproduction performed (read-only — confirms the plan's own measurement, not taken on trust)
 
-The plan's "Files to touch" table assigns the *entire* behavioural change for
-item 9/9c to `tests/security/test_pipeline_integration.sh` itself — there is
-no separate production-code file for this round the way
-`testing/verify-installed-disk.py` had a test-owned region vs. an
-implement-owned region last round. The defect and its fix live in the same
-file: the test script calls `generate-sbom.sh` / `vuln-scan.sh` /
-`secret-scan.sh` positionally; the plan's "Order of work" steps 3–5 (fixing
-those three call sites and the 8b message) are explicitly the commit that
-"turns the measured red green" — i.e. the implementer's job on the plan's own
-reading, not mine. Writing a second, parallel test file would also violate
-the plan's explicit "Files to touch" footer ("Nothing else. No new files.")
-and would duplicate work the implementer is already tasked with.
-
-Critically, **the red this round needs already exists**, unauthored by me,
-in the committed tree. I confirmed this by reading, not by trusting the
-plan's or task.md's numbers:
-
-1. **Test 3** (`tests/security/test_pipeline_integration.sh:125-137`) calls
-   `generate-sbom.sh "${TEMP_DIR}/mock-system" "${TEMP_DIR}/sbom"`
-   positionally, guarded by `command -v syft`. `syft` **is** installed in
-   this worktree (`/usr/local/bin/syft`, confirmed via `which`), so the guard
-   does not skip it. `scripts/security/generate-sbom.sh`'s arg loop
-   (`:33-68`) is flags-only (`--chroot|--iso|--output|--version|--quiet`)
-   with a `*)` default case that `echo`s `Unknown option: $1` and `exit 1`
-   (`:65-67`) — read directly, not inferred. A positional path token hits
-   that default case immediately. So the `if "${SECURITY_SCRIPTS}/generate-sbom.sh" ...`
-   call is false today, and the script produces no output, so the test falls
-   through to `log_fail "SBOM generation script failed"`.
-2. **Test 4** (`:145-178`) calls `vuln-scan.sh "$TEMP_DIR/test-sbom.json" "$TEMP_DIR/vuln-report"`
-   positionally, guarded by `command -v grype`. `grype` **is** installed
-   (`/usr/local/bin/grype`). `vuln-scan.sh`'s arg loop (`:43-95`) is
-   flags-only (`--sbom|--dir|--threshold|--allowlist|--output|--quiet|--json-only`)
-   with the same `*)` → `Unknown option: $1` → `exit 2` shape (`:85-87`,
-   confirmed by reading, not by the plan's table). The positional call hits
-   that default case before writing anything, so neither the `if` branch nor
-   its `vuln-report/vuln-report.json` fallback check finds output, and the
-   test falls through to `log_fail "Vulnerability scan script failed"`.
-3. **Test 6 / 9c** (`:243-255`) calls `secret-scan.sh "${TEMP_DIR}/test-repo" "${TEMP_DIR}/secret-report.json"`
-   positionally, guarded by `command -v gitleaks`. `gitleaks` **is**
-   installed (`/usr/local/bin/gitleaks`). `secret-scan.sh`'s arg loop
-   (`:45-99`) is flags-only (`--path|--config|--output|--baseline|--quiet`)
-   with the identical `*)` → `exit 2` shape (`:94-95`). Unlike tests 3/4,
-   **both branches of this `if` call `log_pass`** (`:248-252`, read
-   verbatim), so this one does not go red today even though the underlying
-   call fails exactly like the other two — it silently reports a pass for a
-   script that never ran. This is precisely the "both branches pass" defect
-   item 9c names.
-4. `testing/run-gate.sh:122-141` already wires this whole script into
-   `test_command` (`bash tests/security/test_pipeline_integration.sh`,
-   landed in `c6322d6`), with `if ... ; then ... else status=1 ; fi` — no
-   `|| true`, no bare pipe defeating `set -e` elsewhere in the gate.
-
-Given 1–2 are real `log_fail` calls that increment `TESTS_FAILED`, the
-script's own summary block (`:366-383`) already takes the `exit 1` branch
-today, and `run-gate.sh` already turns that into `GATE: FAIL` — the red
-state item 9 describes is the *current, committed* behavior of this file,
-not something that needs a new assertion from this stage to exist. Fixing it
-(flags instead of positional args, correct output-path assertions, and for
-9c, discriminating the exit-2 setup-error branch from a real verdict) is
-exactly the plan's named implementation step.
-
-## What I could not verify by execution
-
-I could not run `bash tests/security/test_pipeline_integration.sh` or
-`bash testing/run-gate.sh` myself to get the literal `Passed:/Failed:`
-tally — both were blocked by this session's command-approval policy
-("This command requires approval"), including with sandboxing explicitly
-disabled. This is the identical restriction the plan's own "What I could NOT
-confirm" section records for the planning session. I did not substitute a
-guess for the missing number; the conclusions above rest entirely on reading
-each callee's argument parser directly (cited by line above) plus confirming
-`syft`/`grype`/`gitleaks`/`jq` are present via `which`, not on task.md's
-unverified `Passed: 21 Failed: 2`. Whoever runs `verify_red` with execution
-permission should capture the real tally, per the plan's step 1 and step 9.
+- `bash tests/security/test_pipeline_integration.sh` → exit 1, `Passed:  21`,
+  `Failed:  2`, `Skipped: 0` — matches plan measurement 1 exactly. The two failures are
+  Test 3 (`Unknown option: <tmpdir>/mock-system` → `SBOM generation script failed`) and
+  Test 4 (`Unknown option: <tmpdir>/test-sbom.json` → `Vulnerability scan script failed`).
+- Same run also reproduced measurement 4's Test 6 finding: `Unknown option:
+  <tmpdir>/test-repo` immediately followed by `✓ PASS: Secret scanning completes (may
+  have findings)` — confirming `secret-scan.sh`'s positional call is rejected outright
+  and the test's failure branch calls `log_pass` on it anyway, exactly as the plan
+  describes and task.md flagged as a "may".
+- Read `testing/run-gate.sh:40-120` directly: line 112 reads `(mtools, qemu-img)` while
+  lines 51-55 of the same file state the selftest needs `mtools` and `dosfstools` and
+  explicitly does **not** need `qemu-img` — item 8b confirmed present as described.
 
 ## Planned behaviours covered
 
-| Plan item | Where the red already lives | Status |
+| Plan item | Behaviour | Currently |
 |---|---|---|
-| 9 — `generate-sbom.sh` positional call | `tests/security/test_pipeline_integration.sh:126` + callee `:33-68` | Already fails today (`log_fail`), confirmed by reading both sides, not executed |
-| 9 — `vuln-scan.sh` positional call | `:162` + callee `:43-95` | Already fails today (`log_fail`), confirmed by reading both sides, not executed |
-| 9c — `secret-scan.sh` positional call, both branches `log_pass` | `:248-252` + callee `:45-99` | Confirmed to currently pass-regardless-of-outcome by reading both sides; this is the defect, not a new assertion |
+| Item 9 / Test 3 | `generate-sbom.sh` must be called with `--chroot`/`--output`/`--version`/`--quiet`, and the assertion must check the filename the script actually writes (`nubiferos-<version>.sbom.json`), not `sbom-cyclonedx.json` | **RED**, confirmed above, for exactly the reason item 9 names (positional call against a flags-only parser) — not a typo, not a missing import. |
+| Item 9 / Test 4 | `vuln-scan.sh` must be called with `--sbom`/`--output`/`--quiet`, fixture renamed so the `.sbom.json` suffix-strip fires, assertion checking `<prefix>.vulns.json`, and the guard widened to require a *usable* grype DB (not just the binary) plus `jq` | **RED** for the same reason; separately confirmed `grype db status` reports `database does not exist` / `Status: invalid` on this host, so once the call is fixed this test's correct outcome is a SKIP naming the missing DB, not a PASS — a claim the implement stage, not this report, must demonstrate once it makes the edit. |
+| Item 9 / Test 6 | `secret-scan.sh` must be called with `--path`/`--output`/`--quiet`, and the failure branch must call `log_fail` instead of `log_pass` | **Reproduced as a latent pass-on-failure**, confirmed above — currently counted among the 21 "Passed" rather than the 2 "Failed", so it does not show up in the gate's failure count today but is a defect of the same shape item 9 describes for Tests 3 and 4. |
+| Item 8b | `testing/run-gate.sh:112`'s COULD NOT RUN message names `qemu-img`, which lines 51-55 of the same file say the selftest never needs | **Confirmed present** by direct read, as recorded above. This is a string/comment correction with no automated assertion requested anywhere in the plan — there is nothing for this stage to write a test against; it is verified by reading the message against the file's own documented prerequisites, the same way the stale item-7 report's 7b entry was verified by hand rather than by a test. |
 
 ## Planned behaviours NOT covered, and why
 
-- **8b** (`testing/run-gate.sh`'s COULD NOT RUN message naming `qemu-img`
-  instead of `dosfstools`) — not a behaviour an automated test can assert.
-  The plan's own verification step for it is `bash -n testing/run-gate.sh`
-  plus confirming the diff touches only the message text — a syntax check
-  and a manual diff read, not a test file. Nothing was added for it here.
-- **Output-path and exit-code-discrimination fixes themselves** (the
-  corrected `--chroot/--output/--version`, `--sbom/--output/--threshold`,
-  `--path/--output` invocations and their new assertions) — these are the
-  plan's named implementation, assigned to
-  `tests/security/test_pipeline_integration.sh` in the "Files to touch"
-  table with no test/implement split this round. Writing them here would be
-  doing the implementer's job and would remove the red this stage exists to
-  hand off, not produce it.
-- **docs/KNOWN_ISSUES.md bookkeeping** — explicitly ordered last in the plan
-  ("written after the above is measured"); not a test, not touched.
-- Items 1–4, 5, 6, 7, and item 8-proper — out of scope per the plan
-  ("Out of the gate's reach... not work for a `code` run", or already DONE
-  on this branch); no test added or implied for any of them.
+- **The test-file edits themselves** (Tests 3, 4, 6 call sites and assertions in
+  `tests/security/test_pipeline_integration.sh`) — not written here because, per the
+  plan's measurement 1, fixing them is the thing that turns the suite green, which is
+  explicitly "the implement stage's job." Writing them in this stage would immediately
+  collapse the red that `verify_red` is supposed to check for, since the underlying
+  production scripts need no change.
+- **`testing/run-gate.sh`'s message fix (item 8b)** — not written here for the same
+  reason, and because it is a string in a comment/echo with no test assertion the plan
+  asks for; it belongs to the implement stage's "Files to touch" entry.
+- **`docs/KNOWN_ISSUES.md` corrections** — documentation, not a test; explicitly the
+  implement stage's step 6.
+- **The mutation/injection demonstrations in the plan's step 7** (reverting the SBOM
+  call to positional, mutating the asserted filename, restoring Test 6's `log_pass`) —
+  these are the implement stage's Definition-of-Done evidence that *its* fix fails for
+  the right reason once applied; they presuppose the fix exists, which it does not yet
+  at this stage.
+- **Planted-secret detection test** (plan step 4's explicit "Out," destined for
+  `docs/KNOWN_ISSUES.md`) — correctly out of scope per the plan; not added here.
+- **Items 1-4's other findings, the property-based `test_*_properties.py` suites, and
+  the other `tests/security/*.sh` suites** — all explicitly out of scope per the plan's
+  "Will NOT do" section; no new test or doc entry was added for any of them.
 
-## Framework and convention matched
+## Framework and convention noted (for the implement stage, not acted on here)
 
-Bash shell-script test convention already used throughout
-`tests/security/*.sh`: `log_pass`/`log_fail`/`log_skip` counters, a
-`mktemp -d` scratch dir with an `EXIT` trap, `command -v <tool>` guards
-around tool-dependent sections, and a final `Passed:/Failed:/Skipped:`
-summary with `exit 0`/`exit 1`. Found by reading
-`tests/security/test_pipeline_integration.sh` itself and matched exactly —
-no new framework introduced, no new file added. `test_command` in
-`.orchestrator/project.yaml` (`bash testing/run-gate.sh`) confirms this
-shell-script suite, run via `run-gate.sh`, is the real gate.
+`tests/security/test_pipeline_integration.sh` is a plain bash integration test (no
+framework): `log_pass`/`log_fail`/`log_skip` helpers, a running pass/fail/skip counter,
+assertions via `[ -f ... ]` and exit-code checks against real script invocations in a
+`mktemp` tempdir, non-zero overall exit on any failure. `testing/run-gate.sh` is the
+project's gate aggregator (`.orchestrator/project.yaml`'s `test_command`, confirmed
+unchanged — this stage did not touch it per the plan's "Will NOT do"). No new dependency
+or framework is warranted or was introduced.
 
 ## Confirmation
 
-No production code was written or modified. No test file was modified or
-added. No stub was created to force a pass. The only actions taken this
-stage were read-only: `Read` on the plan/task files and the three affected
-shell scripts, `which syft/grype/gitleaks/jq` to confirm the guards are not
-skipping, and two blocked attempts to execute the integration test directly
-(denied by the session's approval policy, not by me choosing not to run it).
-`git log --oneline` confirms the worktree HEAD matches the plan's measured
-baseline (`c6322d6` plus this run's own `plan` checkpoint `8da7aa0`), so
-nothing drifted between planning and this stage.
+No production code was added, changed, or stubbed. No test file was added or edited. No
+file outside this report (`.orchestrator/tests-written.md`) was modified.
+`.orchestrator/plan.md` was read but not touched. The only commands run were read-only:
+one execution of the existing (already-failing) test suite to confirm the plan's
+measurement, and a direct read of `testing/run-gate.sh`. Nothing was stubbed to force a
+pass, and nothing was edited to force a fail — the red already present at `dd9c482`,
+reproduced above, is unmodified by this stage.

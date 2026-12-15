@@ -108,8 +108,16 @@ case "$rc" in
         ;;
     2)
         echo "   disk verifier selftest: COULD NOT RUN (setup error, exit 2)" >&2
+        # No parenthetical list here. verify-installed-disk.py already names its
+        # own missing prerequisite exactly, with a path -- "selftest needs mtools
+        # (mformat/mmd/mcopy)" (:780) and "selftest needs dosfstools (mkfs.fat)
+        # ... no executable at <path>" (:795) -- and that text is printed
+        # directly above this message. A second, hand-maintained copy of the list
+        # beside the thing that already prints it accurately is how this came to
+        # say "(mtools, qemu-img)" for months, naming a tool :52-55 of this file
+        # states the selftest never uses, while omitting the one it does.
         echo "          A missing prerequisite is not a verdict. Install what it" >&2
-        echo "          named above (mtools, qemu-img) and run the gate again." >&2
+        echo "          named above and run the gate again." >&2
         status=1
         ;;
     *)

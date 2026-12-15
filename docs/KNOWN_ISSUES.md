@@ -12,17 +12,29 @@ This document tracks known bugs, issues, and planned fixes for NubiferOS.
 
 ## Active Issues
 
-### 🟡 HIGH: Four "Checks That Cannot Fail" Remain Open, Outside the Gate's Reach
+### 🟡 HIGH: "Checks That Cannot Fail" Still Open, Mostly Outside the Gate's Reach
 **Status**: OPEN
 **Priority**: High
-**Discovered**: 2026-12-13 (audit), re-measured 2026-12-14
+**Discovered**: 2026-12-13 (audit), re-measured 2026-12-14, 2026-12-15
 
 **Why this entry exists**: the 2026-12-13/14 audit of this repo's verification
 surface found checks that reported success regardless of input. Most are now
-fixed. The four below are **not** fixed, and none of them is reachable by
-`bash testing/run-gate.sh` — a green gate says nothing about any of them. They
-are recorded here rather than left as a green tick, because an unfixed check
-that looks covered is the same defect the audit was about.
+fixed. The ones enumerated below are **not**, and are recorded here rather than
+left as a green tick, because an unfixed check that looks covered is the same
+defect the audit was about.
+
+**No counts in the headings.** This heading said "Four" and item 4's said "Six";
+both were hand-maintained and both went stale — the third time a count in this
+file has gone stale, twice inside the very entry that documents staleness (see
+the measurement correction at the end). The items are enumerated, not counted.
+
+**Reachability is no longer uniform.** This entry originally said none of these
+was reachable by `bash testing/run-gate.sh`. That is no longer true: `c6322d6`
+added `tests/security/test_pipeline_integration.sh` to the gate, so task.md
+item 9 — the positional-argument defect in its SBOM, vuln-scan and secret-scan
+checks — was **inside** the gate's reach, and is now fixed there (see item 4's
+secret-scan bullet). The remaining items below are still outside it; read each
+item's own *Not gateable* note rather than assuming this framing covers all.
 
 The governing principle for any fix: **"could not determine" must never be
 reported as a verdict**, in either direction. A check that cannot fail is worse
@@ -78,23 +90,52 @@ person reintroduces the bug.
 package to installed machines via the six-hourly updater — not a change to make
 casually. *Verified by hand:* by a reviewer reading it.
 
-**4. Six unverified high-severity findings — reproduce before acting**
+**4. Unverified high-severity findings — reproduce before acting**
 
-Each is a *report*, not a confirmed defect. Do not fix on the strength of the
-report; reproduce first.
+Each is a *report*, not a confirmed defect, unless marked otherwise below. Do not
+fix on the strength of the report; reproduce first. Bullets that have since been
+reproduced say so explicitly, with the observed output as evidence.
 
 - The `tests/security/` property suites may be green while zero property
   assertions execute, and `test_signing_properties.py:140` may turn a genuine
   `sign-iso.sh` failure into a `pytest.skip`.
 - `test_vuln_properties.py` may assert its own mock helpers rather than
   `vuln-scan.sh`, including a parametrized test whose body uses neither parameter.
-- `tests/security/test_pipeline_integration.sh:248-252` may call `log_pass` on
-  both branches of the secret-scan check, against a fixture with no planted
-  secret — so detection is never tested in either direction.
-- `testing/verify-iso-contents.sh` may print PASS having compared zero files
-  (`CHECKED` is incremented and echoed but never compared). It now at least *runs*
-  under `nubifer run verify_iso`, which does not make it correct: a zero-file
-  comparison still prints PASS. Fixing the count guard is the work.
+- **CONFIRMED, now FIXED (2026-12-15)** — `tests/security/test_pipeline_integration.sh`
+  called `log_pass` on both branches of the secret-scan check. Reproduced before
+  fixing: the check invoked `secret-scan.sh` with positional arguments, which that
+  script rejects outright, and the suite reported a pass anyway:
+
+  ```
+  --- Test 6: Secret Scanning ---
+  Unknown option: /tmp/tmp.rasd2tNXDo/test-repo
+  ✓ PASS: Secret scanning completes (may have findings)
+  ```
+
+  So the check never exercised gitleaks at all, in either direction. Fixed as part
+  of task.md item 9 (the same positional-argument defect as the SBOM and vuln-scan
+  checks): the call now uses `--path`/`--output`/`--quiet`, the failure branch is a
+  real `log_fail`, and the check asserts `secrets.json` exists so it proves the scan
+  ran rather than that a script merely exited. Demonstrated by re-injecting the old
+  `log_pass`-on-both-branches shape with a failing call: the suite went green at
+  exit 0, which is precisely the defect removed.
+
+  **Still open, deliberately out of that fix's scope**: the fixture is a clean repo
+  with **no planted secret**, so positive detection remains untested. Writing a
+  planted-secret case is a new test, not the repair of a broken call; it is the
+  outstanding work on this bullet.
+- `testing/verify-iso-contents.sh` — **latent, not active; the original "may print
+  PASS having compared zero files" overstated it.** `CHECKED` is incremented and
+  echoed but never compared against zero, so a future layout change that matched no
+  files would print PASS over an empty comparison. Measured against the real v0.1.6
+  ISO on 2026-12-15, however, it reported `Checked 11 file(s).` and an **earned**
+  PASS — it does not lie today. The missing guard is still worth adding (`CHECKED
+  -eq 0` must fail, and an unparseable `MAP` must exit 2), but it is a guard against
+  a future regression, not a check that currently reports a finding it did not make.
+  Overstating a finding is the same class of error as understating one, which is why
+  this is corrected here. *That work needs a real ISO, which cannot exist in a `code`
+  worktree (`output/` is gitignored), so it belongs to `verify_iso --in-place`, per
+  task.md item 8 — not to a `code` run.*
 - `build-iso.yml` computes `VULN_CRITICAL`/`VULN_HIGH` and nothing reads them
   (confirmed: those names appear on exactly two lines, both writes), and the step
   is `continue-on-error` with `grype ... || true`.
