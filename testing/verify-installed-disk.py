@@ -51,6 +51,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import traceback
 import uuid
 
 SECTOR = 512
@@ -73,6 +74,22 @@ BOOT_NOT_BOOTABLE = "NOT BOOTABLE"          # existing line continues " — N pr
 ENC_ENCRYPTED = "ENCRYPTED:"
 ENC_UNENCRYPTED = "NOT ENCRYPTED:"
 ENC_UNKNOWN = "ENCRYPTION UNKNOWN:"
+
+# task.md item 7a. unknown_encryption_line() used to print ONE shared reason at
+# all four of inspect()'s early-return call sites, and that reason ("the disk
+# was unreadable before the LUKS scan ran") was false at two of them: the
+# no-ESP and unusable-ESP sites run only after the GPT has already been parsed
+# and its partitions listed, so the disk plainly WAS read before the LUKS scan
+# was reached. These four constants are the per-site text — one true, distinct
+# reason per call site — that each early return now passes to
+# unknown_encryption_line(reason), and that the selftest below asserts against
+# the FIRST banner line. Asserting the reason and not merely the ENCRYPTION
+# UNKNOWN: prefix is the point: a regression back to one shared (and partly
+# false) reason would otherwise go green.
+ENC_UNKNOWN_WHY_NO_MBR = "no MBR 0x55AA: nothing read past sector 0"
+ENC_UNKNOWN_WHY_NO_GPT = "no GPT header parsed: no partition was located"
+ENC_UNKNOWN_WHY_NO_ESP = "GPT parsed; no partition carries the ESP type GUID"
+ENC_UNKNOWN_WHY_BAD_ESP = "ESP unusable as FAT; LUKS scan of root never ran"
 
 # Two questions, two answers. "Would this boot?" and "is it encrypted?" are
 # independent, and collapsing them into one list made the tool report a
@@ -128,7 +145,7 @@ def not_bootable_line():
     return f"NOT BOOTABLE — {len(boot_failures)} problem(s) on the boot path"
 
 
-def unknown_encryption_line():
+def unknown_encryption_line(reason):
     """The encryption half when the LUKS scan never ran.
 
     Reporting NOT ENCRYPTED here would be the wrong answer, not a cautious one:
@@ -136,9 +153,23 @@ def unknown_encryption_line():
     finding this code did not make. The line says WHY it is unknown, because a
     reader who has just been told the ESP GUID sits on a LUKS volume needs to
     know the UNKNOWN below it is about the scan, not about the disk.
+
+    `reason` is the caller's own, site-true explanation — one of the four
+    ENC_UNKNOWN_WHY_* constants — and lands on the FIRST line, directly after
+    the prefix, which is where the selftest asserts it. It used to be one
+    shared string claiming "the disk was unreadable before the LUKS scan ran",
+    and that was false at two of the four call sites: both the no-ESP and the
+    unusable-ESP returns are reached only AFTER the GPT parsed and its
+    partitions were listed, so the disk demonstrably HAD been read. A reason
+    that is wrong about what the tool did is worse than no reason at all,
+    because it reads as a finding.
+
+    The tail below is true at every site and continues on indented lines. Those
+    continuation lines must never begin (after lstrip) with ENCRYPTED:,
+    NOT ENCRYPTED: or ENCRYPTION UNKNOWN:, or _banner_lines() would count two
+    encryption verdicts for one banner — hence the lowercase "not a finding".
     """
-    return (f"{ENC_UNKNOWN} the disk was unreadable before the LUKS scan ran, "
-            "so this is\n"
+    return (f"{ENC_UNKNOWN} {reason}. This is\n"
             '                    not a finding of "not encrypted" — nothing '
             "scanned it")
 
@@ -389,7 +420,8 @@ def inspect(fh, bootloader_id):
     mbr = read_at(fh, 0, SECTOR)
     if mbr[510:512] != b"\x55\xaa":
         bad("no MBR boot signature (0x55AA) — the disk was never partitioned")
-        print_verdict(not_bootable_line(), unknown_encryption_line())
+        print_verdict(not_bootable_line(),
+                      unknown_encryption_line(ENC_UNKNOWN_WHY_NO_MBR))
         return 1
     bootstrap_empty = mbr[0:440] == b"\x00" * 440
 
@@ -398,7 +430,8 @@ def inspect(fh, bootloader_id):
         parts = parse_gpt(fh)
     except ValueError as exc:
         bad(f"no usable GPT: {exc}")
-        print_verdict(not_bootable_line(), unknown_encryption_line())
+        print_verdict(not_bootable_line(),
+                      unknown_encryption_line(ENC_UNKNOWN_WHY_NO_GPT))
         return 1
 
     print(f"\n{len(parts)} partition(s):")
@@ -425,7 +458,8 @@ def inspect(fh, bootloader_id):
     # ---- the ESP must be a real FAT partition ------------------------------
     if not esps:
         bad("no EFI System Partition — UEFI firmware has nothing to boot")
-        print_verdict(not_bootable_line(), unknown_encryption_line())
+        print_verdict(not_bootable_line(),
+                      unknown_encryption_line(ENC_UNKNOWN_WHY_NO_ESP))
         return 1
     if len(esps) > 1:
         notes.append(f"{len(esps)} partitions carry the ESP type GUID")
@@ -462,7 +496,8 @@ def inspect(fh, bootloader_id):
         bad("no usable EFI System Partition — every partition carrying the ESP "
             "type GUID failed to parse as FAT, so firmware will find no "
             "bootloader")
-        print_verdict(not_bootable_line(), unknown_encryption_line())
+        print_verdict(not_bootable_line(),
+                      unknown_encryption_line(ENC_UNKNOWN_WHY_BAD_ESP))
         return 1
 
     # ---- a bootloader must actually be on it -------------------------------
@@ -712,16 +747,26 @@ def _verdict(path, bootloader_id="nubiferos"):
     no verdict banner at all" — both give the same int. Capturing stdout lets
     callers assert on the banners directly. The captured text is re-printed
     afterwards so the human/CI log is unchanged.
+
+    task.md item 7c: if inspect() raises instead of returning, the capture
+    must still reach the real stdout before the exception propagates — a bare
+    traceback with everything inspect() had printed so far silently discarded
+    tells nobody which disk or which code path was mid-verdict when it broke.
+    The re-print happens in `finally`, after the `redirect_stdout` context has
+    already exited (so it writes to the REAL stdout, not back into `buf`), and
+    then the exception continues propagating to the caller unchanged.
     """
     del boot_failures[:]
     del policy_failures[:]
     del notes[:]
     buf = io.StringIO()
-    with open(path, "rb") as fh:
-        with contextlib.redirect_stdout(buf):
-            rc = inspect(fh, bootloader_id)
-    output = buf.getvalue()
-    print(output, end="")
+    try:
+        with open(path, "rb") as fh:
+            with contextlib.redirect_stdout(buf):
+                rc = inspect(fh, bootloader_id)
+    finally:
+        output = buf.getvalue()
+        print(output, end="")
     return rc, output
 
 
@@ -760,38 +805,52 @@ def selftest():
         _build_esp_image(bare_esp, with_bootloader=False)
 
         # Each case tuple is (label, path, expected_exit, expected_boot_prefix,
-        # expected_encryption_prefix). The two prefixes are asserted against
-        # the ACTUAL banner lines inspect() prints, not just the exit code —
-        # see the comment on `cases` processing below for why the exit code
-        # alone is not enough.
+        # expected_encryption_prefix, expected_encryption_reason). The two
+        # prefixes are asserted against the ACTUAL banner lines inspect()
+        # prints, not just the exit code — see the comment on `cases`
+        # processing below for why the exit code alone is not enough.
+        #
+        # expected_encryption_reason (task.md item 7a) is one of the four
+        # ENC_UNKNOWN_WHY_* constants above for the four cases whose
+        # encryption prefix is ENC_UNKNOWN, asserted against the SAME first
+        # banner line the prefix is checked against — unknown_encryption_line()
+        # must put the site-true reason there, not just the shared prefix.
+        # None for every other case, which means "assert the prefix only",
+        # never "skip the reason check for this case".
         cases = []
 
         bootable = os.path.join(tmp, "bootable.img")
         _make_disk(bootable, good_esp, root_is_luks1=True)
         cases.append(("a complete UEFI install is BOOTABLE and ENCRYPTED",
-                      bootable, 0, BOOT_BOOTABLE, ENC_ENCRYPTED))
+                      bootable, 0, BOOT_BOOTABLE, ENC_ENCRYPTED, None))
 
         no_loader = os.path.join(tmp, "no-bootloader.img")
         _make_disk(no_loader, bare_esp, root_is_luks1=True)
         cases.append(("a FAT ESP with no bootloader is NOT bootable", no_loader, 1,
-                      BOOT_NOT_BOOTABLE, ENC_ENCRYPTED))
+                      BOOT_NOT_BOOTABLE, ENC_ENCRYPTED, None))
 
         # One of the two cases task.md's re-measurement found prints NO verdict
         # banner at all today: inspect() hits `if fat is None: ... return 1`
         # before either banner line is printed. Expected here is what the
         # finished feature owes this case — a NOT BOOTABLE banner and an
         # ENCRYPTION UNKNOWN banner (the LUKS scan never ran) — not what the
-        # script prints right now.
+        # script prints right now. The reason expected is ENC_UNKNOWN_WHY_
+        # BAD_ESP: this is the ":465" call site (every ESP-type candidate
+        # failed to parse as FAT, so `fat` stayed None), reached after the
+        # ESP candidate's header was already read to diagnose *why* it failed
+        # as FAT — not to answer the encryption question, which is exactly
+        # what the reason text must say rather than claiming the disk was
+        # never read.
         luks_esp = os.path.join(tmp, "luks-as-esp.img")
         _make_disk(luks_esp, None, root_is_luks1=True, luks_as_esp=True)
         cases.append(("LUKS carrying the ESP type GUID is NOT bootable "
                       "(the July 2026 shape)", luks_esp, 1,
-                      BOOT_NOT_BOOTABLE, ENC_UNKNOWN))
+                      BOOT_NOT_BOOTABLE, ENC_UNKNOWN, ENC_UNKNOWN_WHY_BAD_ESP))
 
         luks2 = os.path.join(tmp, "luks2-root.img")
         _make_disk(luks2, good_esp, root_is_luks1=False)
         cases.append(("a LUKS2 root is NOT bootable by GRUB", luks2, 1,
-                      BOOT_NOT_BOOTABLE, ENC_ENCRYPTED))
+                      BOOT_NOT_BOOTABLE, ENC_ENCRYPTED, None))
 
         branded_esp = os.path.join(tmp, "esp-branded.img")
         _build_esp_image(branded_esp, with_bootloader=True, branded_only=True)
@@ -799,17 +858,20 @@ def selftest():
         _make_disk(branded, branded_esp, root_is_luks1=True)
         cases.append(("a loader only at EFI/<id>/grubx64.efi is BOOTABLE "
                       "(9-char id, FAT short name NUBIFE~1)", branded, 0,
-                      BOOT_BOOTABLE, ENC_ENCRYPTED))
+                      BOOT_BOOTABLE, ENC_ENCRYPTED, None))
 
         # The second of the two currently-silent cases: inspect() hits
         # `if mbr[510:512] != b"\x55\xaa": ... return 1` before any banner is
         # printed. Same expectation as the LUKS-as-ESP case above: NOT
-        # BOOTABLE plus ENCRYPTION UNKNOWN, not nothing.
+        # BOOTABLE plus ENCRYPTION UNKNOWN, not nothing — but this is the
+        # ":392" call site, where nothing past sector 0 was ever read, so its
+        # reason is ENC_UNKNOWN_WHY_NO_MBR, distinct from the BAD_ESP case
+        # above even though both land on the same ENC_UNKNOWN prefix.
         blank = os.path.join(tmp, "blank.img")
         with open(blank, "wb") as fh:
             fh.truncate(TOTAL_SECTORS * SECTOR)
         cases.append(("an unpartitioned disk is NOT bootable", blank, 1,
-                      BOOT_NOT_BOOTABLE, ENC_UNKNOWN))
+                      BOOT_NOT_BOOTABLE, ENC_UNKNOWN, ENC_UNKNOWN_WHY_NO_MBR))
 
         # task.md item 5, defect 1: FAT32 is a structural fact in the BPB
         # (FATSz16==0 and RootEntCnt==0), not something to infer from cluster
@@ -824,7 +886,7 @@ def selftest():
         _make_disk(fat32_small, fat32_small_esp, root_is_luks1=True)
         cases.append(("a FAT32 ESP with few clusters is BOOTABLE "
                       "(cluster-count inference misreads it as FAT16)",
-                      fat32_small, 0, BOOT_BOOTABLE, ENC_ENCRYPTED))
+                      fat32_small, 0, BOOT_BOOTABLE, ENC_ENCRYPTED, None))
 
         # task.md item 5, defect 2: boot and encryption are two different
         # questions. A disk with a real bootloader but no LUKS container at
@@ -840,7 +902,7 @@ def selftest():
                   root_type_guid=LINUX_FS_GUID)
         cases.append(("a bootable but unencrypted disk is BOOTABLE, "
                       "not NOT BOOTABLE", unencrypted_img, 3,
-                      BOOT_BOOTABLE, ENC_UNENCRYPTED))
+                      BOOT_BOOTABLE, ENC_UNENCRYPTED, None))
 
         # A structural FAT32 whose BPB_RootEntCnt is non-zero. Out of spec, but
         # firmware reads it, and so did the original cluster-count code. Two
@@ -856,33 +918,55 @@ def selftest():
         _make_disk(bogus_rec, bogus_rec_esp, root_is_luks1=True)
         cases.append(("a FAT32 ESP with a non-zero RootEntCnt is BOOTABLE "
                       "(FAT32 has no fixed root region; firmware ignores it)",
-                      bogus_rec, 0, BOOT_BOOTABLE, ENC_ENCRYPTED))
+                      bogus_rec, 0, BOOT_BOOTABLE, ENC_ENCRYPTED, None))
 
         # task.md item 6, case A: a disk with a valid MBR signature but no GPT
         # header at all. parse_gpt() raises ValueError and inspect() hits
         # `return 1` at the "no usable GPT" early return — reachable by no
-        # other case here, and today it prints no verdict banner either.
+        # other case here, and today it prints no verdict banner either. This
+        # is the ":401" call site, so its reason is ENC_UNKNOWN_WHY_NO_GPT.
         no_gpt = os.path.join(tmp, "no-gpt.img")
         with open(no_gpt, "wb") as fh:
             fh.truncate(TOTAL_SECTORS * SECTOR)
             fh.seek(510)
             fh.write(b"\x55\xaa")
         cases.append(("an MBR signature with no GPT header is NOT bootable",
-                      no_gpt, 1, BOOT_NOT_BOOTABLE, ENC_UNKNOWN))
+                      no_gpt, 1, BOOT_NOT_BOOTABLE, ENC_UNKNOWN,
+                      ENC_UNKNOWN_WHY_NO_GPT))
 
         # task.md item 6, case B: a GPT whose only partition is the LUKS root —
         # no partition anywhere carries the ESP type GUID. `esps` comes back
         # empty and inspect() hits the "no EFI System Partition" early return,
         # the fourth and last early-return site, reachable by no other case.
+        # This is the ":428" call site, so its reason is ENC_UNKNOWN_WHY_NO_ESP
+        # — distinct from NO_GPT above even though the GPT itself parsed fine
+        # here; what's missing is an ESP-type partition, not the table itself.
         no_esp = os.path.join(tmp, "no-esp.img")
         _make_disk(no_esp, None, root_is_luks1=True, include_esp=False)
         cases.append(("a GPT with no ESP-type partition is NOT bootable",
-                      no_esp, 1, BOOT_NOT_BOOTABLE, ENC_UNKNOWN))
+                      no_esp, 1, BOOT_NOT_BOOTABLE, ENC_UNKNOWN,
+                      ENC_UNKNOWN_WHY_NO_ESP))
 
-        for label, path, expected_exit, expected_boot_prefix, expected_enc_prefix in cases:
+        for (label, path, expected_exit, expected_boot_prefix, expected_enc_prefix,
+             expected_enc_reason) in cases:
             print(f"\n--- selftest: {label} ---")
-            actual_exit, output = _verdict(path)
             problems = []
+
+            # task.md item 7c: inspect() raising (rather than returning) must
+            # be recorded as a FAILED case, never let the whole suite abort
+            # before printing its summary, and never be mistaken for a verdict
+            # about the disk. _verdict() re-prints whatever it had captured
+            # before re-raising, so the diagnostics the disk produced before
+            # the crash are not lost just because this except: block catches
+            # the exception here.
+            try:
+                actual_exit, output = _verdict(path)
+            except Exception as exc:
+                traceback.print_exc()
+                problems.append(f"inspect() raised {type(exc).__name__}: {exc}")
+                results.append((label, problems))
+                continue
+
             if actual_exit != expected_exit:
                 problems.append(f"expected exit {expected_exit}, got {actual_exit}")
 
@@ -905,6 +989,14 @@ def selftest():
                 problems.append(
                     f"expected encryption verdict to start with "
                     f"{expected_enc_prefix!r}, got {enc_lines[0]!r}")
+            elif expected_enc_reason is not None and expected_enc_reason not in enc_lines[0]:
+                # task.md item 7a: the selftest must assert the SITE-TRUE
+                # reason text, not just the shared ENC_UNKNOWN: prefix, or a
+                # future regression back to one shared (and partly false)
+                # reason for all four call sites would revert silently.
+                problems.append(
+                    f"expected encryption verdict to contain reason "
+                    f"{expected_enc_reason!r}, got {enc_lines[0]!r}")
 
             results.append((label, problems))
     finally:

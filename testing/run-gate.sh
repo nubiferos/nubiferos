@@ -16,13 +16,16 @@
 #     suite. 4 suites, 167 tests. Proven to discriminate: a Version 1 -> 2
 #     mutation in the credential_process helper turns it red.
 #
-#   * testing/verify-installed-disk.py --selftest — nine verdicts over synthetic
-#     disk layouts (complete UEFI install, ESP with no loader, LUKS carrying the
-#     ESP type GUID, LUKS2 root, short-name-only loader, unpartitioned disk,
-#     FAT32 under the 65525-cluster threshold, bootable-but-unencrypted, and
-#     FAT32 with a non-zero RootEntCnt). This said "six" while the suite was
-#     reporting 8/8 — the same class of stale claim the file exists to catch,
-#     found by the pr-reviewer persona.
+#   * testing/verify-installed-disk.py --selftest — verdicts over synthetic disk
+#     layouts. The authoritative case list is the `cases` list in that file's
+#     selftest(), and the count is derived at runtime by the
+#     'SELFTEST PASSED: N/N verdicts correct' grep below. Neither is restated
+#     here, deliberately: this said "six" while the suite was reporting 8/8 —
+#     the same class of stale claim the file exists to catch, found by the
+#     pr-reviewer persona — and was then corrected to "nine" while the suite
+#     reported 11/11. A count maintained by hand in a comment beside the check
+#     that already prints it is a claim nothing verifies, so it is gone rather
+#     than corrected a third time.
 #     It is in the gate because the disk verifier is itself a subject of
 #     .orchestrator/task.md, and a gate that cannot see the file under change is
 #     the defect this task exists to close.

@@ -1,190 +1,107 @@
 # Tests written — stage `test` (pipeline `code`)
 
-This overwrites the report left by the previous run at this path (which
-covered task.md item 5, already DONE). This run's scope is task.md **item 6
-only**, per `.orchestrator/plan.md`: `testing/verify-installed-disk.py`'s
-`inspect()` exits early, without printing either verdict banner, for disks
-that fail before the final two print statements — so for those disks the
-encryption question (and sometimes the boot question too) is never answered
-at all, not even "unknown".
+## Scope note
 
-## Convention matched
+Plan item 7 has three parts (7a, 7b, 7c). Per the plan's explicit file
+ownership table ("`_verdict()`, `_banner_lines()`, fixtures, `selftest()` case
+list and assertion loop | 666–928 | **test** stage" vs. "`unknown_encryption_line()`,
+`inspect()` and its four early returns | 131–143, 383–559 | **implement** stage"),
+this stage touched only the test-owned region of
+`testing/verify-installed-disk.py`, plus the shared constant block beside the
+existing `BOOT_*`/`ENC_*` banner prefixes (lines 66–75) that the plan's "Order
+of work" step 2 explicitly assigns to "7a, test side". No production code
+(`unknown_encryption_line()`'s signature, its four call sites, or `inspect()`)
+was touched — that is the implementer's job per the plan, and per this
+pipeline's own rule that this stage writes tests only.
 
-No separate test framework or file: this repo's convention (confirmed in
-CLAUDE.md, `.orchestrator/project.yaml`'s `test_command`, and
-`testing/run-gate.sh`'s own comments) is that `testing/verify-installed-disk.py`
-is its own harness — synthetic disk images built and asserted inside its
-`selftest()` function, invoked as `python3 testing/verify-installed-disk.py
---selftest`, which `testing/run-gate.sh` runs as half of the project's gate.
-I extended that same `cases.append((...))` / `_make_disk()` / `_build_esp_image()`
-style rather than introducing pytest or a new file.
+## Test files written
 
-## Test file written
+- `testing/verify-installed-disk.py` — this is the project's single
+  implementation+selftest file (no separate `tests/` tree exists for this
+  script; `CLAUDE.md`'s "Testing" section and `.orchestrator/project.yaml`'s
+  gate both point at `testing/run-gate.sh`, which runs this file's
+  `--selftest`). Matched the project's existing convention exactly: synthetic
+  disk-image fixtures built in a tempdir, a `(label, path, expected_exit,
+  expected_boot_prefix, expected_enc_prefix)` case-tuple list in `selftest()`,
+  and a loop that asserts against the banner lines `inspect()` actually
+  prints. No new framework introduced.
 
-- `testing/verify-installed-disk.py` — the only file touched (`git diff --stat`:
-  1 file changed, 132 insertions, 26 deletions). No other file was created or
-  modified.
+## Changes made (all inside the test-owned region, plus the one shared block)
 
-Changes, all confined to the self-test harness and new module-level constants
-used only by it (no line in `inspect()`, `parse_gpt()`, `Fat`, `bad()`/`ok()`/
-`info()`/`unencrypted()`, or the CLI was touched):
+1. **Four new module constants** beside the existing `BOOT_*`/`ENC_*` prefixes
+   (lines 66–75 area): `ENC_UNKNOWN_WHY_NO_MBR`, `ENC_UNKNOWN_WHY_NO_GPT`,
+   `ENC_UNKNOWN_WHY_NO_ESP`, `ENC_UNKNOWN_WHY_BAD_ESP`. Each is true at its
+   call site, distinct from the other three, ≤55 chars, and makes no claim of
+   "disk unreadable" at the two sites (`:428`, `:465`) where the disk
+   demonstrably had already been read (GPT parsed and listed / ESP header
+   read to diagnose the FAT failure).
+2. **`_verdict()`** (7c): wrapped the capture in `try/finally` so
+   `buf.getvalue()` is re-printed to the real stdout even when `inspect()`
+   raises, before the exception re-propagates.
+3. **`selftest()` case tuples**: widened from 5 to 6 fields, adding
+   `expected_enc_reason` — one of the four `ENC_UNKNOWN_WHY_*` constants for
+   the four `ENC_UNKNOWN` cases (`luks-as-esp` → `BAD_ESP`/`:465`,
+   `blank` → `NO_MBR`/`:392`, `no-gpt` → `NO_GPT`/`:401`,
+   `no-esp` → `NO_ESP`/`:428`), `None` for the other seven (prefix-only,
+   never skipped).
+4. **Assertion loop**: added an `elif expected_enc_reason is not None and
+   expected_enc_reason not in enc_lines[0]` branch asserting the reason text
+   against the first banner line (7a); wrapped the `_verdict()` call in
+   `try/except Exception`, calling `traceback.print_exc()` and recording
+   `f"inspect() raised {type(exc).__name__}: {exc}"` as that case's problem
+   instead of letting the suite abort (7c).
+5. Added `import traceback` (needed by #4).
 
-- Added five module-level banner-prefix constants (`BOOT_BOOTABLE`,
-  `BOOT_NOT_BOOTABLE`, `ENC_ENCRYPTED`, `ENC_UNENCRYPTED`, `ENC_UNKNOWN`) per
-  the plan's "Interfaces added or changed", with a comment noting `ENC_UNKNOWN`
-  is not emitted by `inspect()` yet — that gap is exactly item 6.
-- `_verdict(path, bootloader_id="nubiferos")` now returns `(exit_code,
-  captured_stdout)` instead of just the exit code, capturing via
-  `contextlib.redirect_stdout` into `io.StringIO()` and re-printing the
-  captured text afterward so the human/CI log is unchanged.
-- Added `_banner_lines(output, prefixes)`: every line of `output` whose
-  `lstrip()` starts with any of `prefixes`.
-- `_make_disk()` gained `include_esp=True`: when `False`, the GPT written
-  contains only the root entry, so no partition anywhere carries the ESP type
-  GUID — needed to reach the `if not esps:` early return, which no existing
-  fixture reaches.
-- Widened all 9 existing `cases` tuples from `(label, path, expected_exit)` to
-  `(label, path, expected_exit, expected_boot_prefix, expected_encryption_prefix)`.
-- Added 2 new cases/fixtures for the two early returns no existing case
-  reached (`no usable GPT` and `no EFI System Partition`), both expecting exit
-  `1`, `BOOT_NOT_BOOTABLE`, `ENC_UNKNOWN`.
-- Rewrote the per-case loop and summary in `selftest()` to assert, per case:
-  exactly one line matching `(BOOT_BOOTABLE, BOOT_NOT_BOOTABLE)` starting with
-  the expected boot prefix, AND exactly one line matching `(ENC_ENCRYPTED,
-  ENC_UNENCRYPTED, ENC_UNKNOWN)` starting with the expected encryption prefix
-  — in addition to the pre-existing exit-code check. "Exactly one" rather than
-  "at least one" is deliberate per the plan: it is what catches a case printing
-  zero banners (today's defect) as well as a future refactor printing one twice.
-- Kept the summary's final line **verbatim**:
-  `SELFTEST PASSED: {len(results)}/{len(results)} verdicts correct` — the
-  exact sentence `testing/run-gate.sh:97` greps for
-  (`SELFTEST PASSED: [1-9][0-9]*/[1-9][0-9]* verdicts correct`). Confirmed
-  present and unchanged via `grep -n "SELFTEST PASSED" testing/verify-installed-disk.py`.
+No fixture or case was added, removed, or renamed — the count stays 11, as
+`.orchestrator/plan.md`'s "Will NOT do" section requires.
 
 ## Planned behaviours covered
 
-| Plan behaviour | Test (selftest case label) | Expects |
+| Plan item | Test name / location | Currently |
 |---|---|---|
-| A disk where the ESP type GUID is stamped on a LUKS volume prints no verdict banner today (early return at the `fat is None` check) | `LUKS carrying the ESP type GUID is NOT bootable (the July 2026 shape)` | exit 1, one `BOOT_NOT_BOOTABLE` line, one `ENC_UNKNOWN` line |
-| An unpartitioned disk (no MBR 0x55AA signature) prints no verdict banner today | `an unpartitioned disk is NOT bootable` | exit 1, one `BOOT_NOT_BOOTABLE` line, one `ENC_UNKNOWN` line |
-| A disk with a valid MBR but no GPT header at all (the `no usable GPT` early return, unreachable by any pre-existing case) | `an MBR signature with no GPT header is NOT bootable` (new fixture) | exit 1, one `BOOT_NOT_BOOTABLE` line, one `ENC_UNKNOWN` line |
-| A GPT whose only partition is the LUKS root, so no partition carries the ESP type GUID (the `no EFI System Partition` early return, unreachable by any pre-existing case) | `a GPT with no ESP-type partition is NOT bootable` (new fixture) | exit 1, one `BOOT_NOT_BOOTABLE` line, one `ENC_UNKNOWN` line |
-| Every other existing case must still print exactly one boot banner and one encryption banner with the correct text, so the new assertion doesn't just add new failure modes without re-checking the old passing paths | all 7 remaining pre-existing cases, each widened with its expected prefixes | exit code and banner prefixes as recorded in each case tuple |
-
-All 11 cases (9 existing + 2 new) now carry the widened assertion; total
-verdict pairs checked once the feature is implemented: 11, matching the plan's
-"Total after the change: 11 cases, 11 verdict pairs."
+| 7a: each of the four `ENC_UNKNOWN` call sites must state a reason that is true for *that* site, not one shared (partly false) reason | `selftest()` cases `"LUKS carrying the ESP type GUID is NOT bootable…"`, `"an unpartitioned disk is NOT bootable"`, `"an MBR signature with no GPT header is NOT bootable"`, `"a GPT with no ESP-type partition is NOT bootable"`, via the new `elif expected_enc_reason not in enc_lines[0]` assertion | **RED** — confirmed by running `python3 testing/verify-installed-disk.py --selftest`: `SELFTEST FAILED: 4/11`, all four failures reporting `expected encryption verdict to contain reason '<site text>', got 'ENCRYPTION UNKNOWN: the disk was unreadable before the LUKS scan ran, so this is'` — i.e. red for exactly the reason 7a names (one shared string still being emitted), not for an unrelated typo or import error. |
+| 7c: `_verdict()` must not discard captured diagnostics when `inspect()` raises, and the assertion loop must record a raise as a failed case rather than aborting the suite | `_verdict()`'s `try/finally`; the assertion loop's `try/except Exception` | **No red of its own** — matches the plan exactly ("7c… has no red of its own"; no 12th case was added per "Will NOT do", since one would abort the pre-fix suite before its summary printed and would muddy the 7a red). Demonstrated instead by injection, per plan step 5: patched a throwaway copy's `inspect()` to `raise EOFError("injected-for-7c-demo")` at entry, ran its `--selftest`. Result: exit 1, full `Self-test summary` printed, all 11 cases recorded as failed with `inspect() raised EOFError: injected-for-7c-demo`, no bare traceback aborting the run. Copy deleted afterward; nothing in the tracked tree carries the injected line. |
+| 7b: `run-gate.sh:19-24`'s comment understates the selftest count | — | **Not covered here, correctly.** This is a comment-only change to `testing/run-gate.sh`, not a test assertion — the plan says so explicitly ("7b: not demonstrable by a test… same class as task.md item 3. Verified by reading the diff"). It is outside the file-ownership table given to this stage (which covers only `testing/verify-installed-disk.py` lines 666–928 plus the shared constant block) and outside the gate's reach as "no test proves a comment accurate". Left for the implementer stage to edit per the plan's "Files to touch" table. |
 
 ## Planned behaviours NOT covered, and why
 
-- **Printing the banners themselves** (`print_verdict()`, `not_bootable_line()`,
-  `unknown_encryption_line()`, and wiring them into `inspect()`'s four early
-  returns) — this is production code, explicitly the `implement` stage's job
-  per the plan's "Files to touch" table ("Stage `implement`: print a verdict
-  banner before all four early returns"). Not added here.
-- **`docs/KNOWN_ISSUES.md` entry for task.md items 1-4 and the 6→7 measurement
-  correction** — documentation, not a test, and the plan's own "Order of work"
-  places it last, after the implementation and mutation-evidence steps ("Last,
-  because it should describe what actually ended up unfixed"). Not written in
-  this stage.
-- **Mutation evidence** (deleting a `print_verdict()` call, swapping
-  `unknown_encryption_line()` for `NOT ENCRYPTED:` wording) — plan step 5,
-  explicitly tagged `(stage implement)`, and it requires the banners to exist
-  first. Not performed here; the test assertions added in this stage are what
-  will make that mutation evidence possible to produce later.
-- **Items 1-4 of task.md** (`test-install-bootloader.sh`, the
-  `security-monitor.sh` comment, the six unverified findings) — explicitly
-  out of scope per the plan's "Will NOT do": "task.md is explicit ... Items
-  1-4 appear below only under *Will NOT do*". No tests added for them.
+- **7b** — not a testable behaviour (see table above); belongs to the
+  implementer's comment edit in `testing/run-gate.sh`, verified by hand
+  against the measured `SELFTEST PASSED: 11/11` (now `SELFTEST FAILED: 4/11`
+  until 7a's implementation side lands — the count 11 as a *denominator* is
+  unchanged either way).
+- **7a implementation side** (giving `unknown_encryption_line()` a `reason`
+  parameter and passing the site-true constant at each of the four call
+  sites) — this is production code inside `inspect()`/`unknown_encryption_line()`
+  (lines 131–143, 383–559), explicitly owned by the implement stage. Writing
+  it here would both violate "never add production code" and remove the red
+  this stage exists to produce.
+- **Items 1–4, and any `docs/KNOWN_ISSUES.md` change** — explicitly out of
+  scope per the plan's "Will NOT do"; no new test or doc entry was added for
+  them.
 
-## Confirmed red, for the right reason
+## Verification performed (read-only to the suite; demonstrations run against throwaway copies, not committed)
 
-Ran `python3 testing/verify-installed-disk.py --selftest` against the
-**unmodified** `inspect()`/`Fat`/`parse_gpt` logic (only the self-test harness
-above was changed):
-
-```
-$ python3 testing/verify-installed-disk.py --selftest
-...
-Self-test summary
-============================================================
-✓ a complete UEFI install is BOOTABLE and ENCRYPTED
-✓ a FAT ESP with no bootloader is NOT bootable
-✗ LUKS carrying the ESP type GUID is NOT bootable (the July 2026 shape) (expected exactly one boot verdict line, found 0: []; expected exactly one encryption verdict line, found 0: [])
-✓ a LUKS2 root is NOT bootable by GRUB
-✓ a loader only at EFI/<id>/grubx64.efi is BOOTABLE (9-char id, FAT short name NUBIFE~1)
-✗ an unpartitioned disk is NOT bootable (expected exactly one boot verdict line, found 0: []; expected exactly one encryption verdict line, found 0: [])
-✓ a FAT32 ESP with few clusters is BOOTABLE (cluster-count inference misreads it as FAT16)
-✓ a bootable but unencrypted disk is BOOTABLE, not NOT BOOTABLE
-✓ a FAT32 ESP with a non-zero RootEntCnt is BOOTABLE (FAT32 has no fixed root region; firmware ignores it)
-✗ an MBR signature with no GPT header is NOT bootable (expected exactly one boot verdict line, found 0: []; expected exactly one encryption verdict line, found 0: [])
-✗ a GPT with no ESP-type partition is NOT bootable (expected exactly one boot verdict line, found 0: []; expected exactly one encryption verdict line, found 0: [])
-============================================================
-SELFTEST FAILED: 4/11 case(s) disagreed
-```
-Exit code: `1`.
-
-This is exactly the shape the plan's "Order of work" predicts:
-
-- Step 1 predicted the widened assertion (alone, before adding any case) would
-  go red on **exactly** the two cases named in the measurement correction —
-  `LUKS carrying the ESP type GUID...` and `an unpartitioned disk...` — both of
-  which fail here with `found 0` boot lines and `found 0` encryption lines
-  (i.e. `inspect()` returns before printing anything), not a wrong-prefix
-  mismatch. Confirmed.
-- Step 2 predicted the two new fixtures would also go red, for the same
-  "reaches an early return, prints nothing" reason, bringing the count to
-  **4 of 11**. Confirmed: `an MBR signature with no GPT header...` and `a GPT
-  with no ESP-type partition...` both fail with `found 0`/`found 0` too.
-
-Cross-checked with the re-measurement commands from the plan, re-run against
-this modified file (harness changes only, no production change):
-
-```
-$ python3 testing/verify-installed-disk.py --selftest > /tmp/log 2>&1; echo $?
-1
-$ grep -c -- "--- selftest:" /tmp/log
-11
-$ grep -cE "^BOOTABLE:|^NOT BOOTABLE" /tmp/log
-7
-$ grep -cE "^ENCRYPTED:|^NOT ENCRYPTED:" /tmp/log
-7
-```
-
-11 cases now run (up from 9), and exactly 7 of 11 still print each banner
-line today (the 2 original silent cases plus the 2 new fixtures making up the
-missing 4) — consistent with the plan's corrected "7 of 9" baseline extended
-by two more never-reachable-until-now cases, and with `SELFTEST FAILED: 4/11`
-above.
-
-Also ran the full project gate, unmodified except for this one file:
-
-```
-$ bash testing/run-gate.sh; echo $?
-...
-   disk verifier selftest: FAILED (exit 1)
-
-GATE: FAIL
-1
-```
-
-`testing/run-component-tests.sh` and the component suites it runs are
-untouched by this diff and are not implicated in this stage's defect; the
-gate's only red contributor is the disk-verifier selftest, as expected.
-
-`python3 -c "import ast; ast.parse(open('testing/verify-installed-disk.py').read())"`
-confirms the file still parses — every failure above is behavioural (missing
-verdict output), not a syntax error or import failure.
+- `python3 -m py_compile testing/verify-installed-disk.py` → compiles clean.
+- `python3 testing/verify-installed-disk.py --selftest` → **exit 1**,
+  `SELFTEST FAILED: 4/11 case(s) disagreed`, all four failures showing the
+  expected-reason-not-found message — the right kind of red.
+- `bash testing/run-gate.sh` → **exit 1**, `GATE: FAIL`; the
+  `components/*/tests` section still reports `component suites run: 4` /
+  `PASS` (167 tests unaffected) — only the disk-verifier selftest went red,
+  confirming this stage did not break anything outside its scope.
+- 7c injection demo on a throwaway copy (`testing/.demo7c/verify-copy.py`,
+  created, exercised, and deleted within this session — not present in the
+  final tree) → confirmed the try/finally + catch-and-record behaviour works
+  as designed before any implementation change exists to drive it.
 
 ## Confirmation
 
-No production logic was added, modified, or stubbed: `inspect()`,
-`parse_gpt()`, `Fat.__init__` and its methods, `bad()`/`ok()`/`info()`/
-`unencrypted()`, the exit-code logic, and `main()`/the CLI are byte-for-byte
-unchanged from before this stage (`git diff` shows edits only inside the
-`# --- Self-test` section plus the five new banner-prefix constants, which are
-inert string literals not referenced by any production code path yet). No
-early return in `inspect()` was touched, so every case that is red above is
-red because `inspect()` genuinely has not been given the fix yet — not because
-a test was miswritten or a stub was added to force a pass. `verify_red` should
-see `bash testing/run-gate.sh` exit 1 with `GATE: FAIL`, for this reason.
+No production code was added or stubbed to force a pass. The four new
+constants are currently unused by any call site (by design — that's exactly
+what keeps the suite red until the implement stage wires them in).
+`unknown_encryption_line()`, `inspect()`, and all four early-return call sites
+are untouched. The only non-test-assertion change (`_verdict()`'s
+`try/finally`) is itself test-harness code within this stage's owned line
+range, has no effect on today's 11 passing-shape cases (none of them raise),
+and does not make any currently-red assertion green.

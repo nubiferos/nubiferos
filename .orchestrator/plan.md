@@ -2,220 +2,206 @@
 
 ## Scope
 
-`.orchestrator/task.md` **item 6 only**: `testing/verify-installed-disk.py`
-exits early from `inspect()` without printing either verdict line, so for those
-disks the encryption question is never answered. Items 1–4 are declared in
-task.md as out of the gate's reach and explicitly "not work for a `code` run";
-item 5 is DONE (and was the scope of the previous run's plan at this path).
-Items 1–4 appear below only under *Will NOT do* and in the one documentation
-change the Definition of Done requires.
+`.orchestrator/task.md` **item 7 only** — the three amendments the `pr-reviewer`
+left open on item 6 (run `20261215T003946-code-438cf0`, verdict AMEND, report
+still open at `.reviews/pr-reviewer.md`):
 
-### Measurement correction — read this before implementing
+- **7a** `unknown_encryption_line()` states a reason that is false at 2 of its 4
+  call sites.
+- **7b** `testing/run-gate.sh:19-24` understates the selftest it gates (says
+  nine, suite reports 11), inside the comment that documents that staleness.
+- **7c** `_verdict()` discards the captured diagnostics when `inspect()` raises.
 
-task.md quotes the reviewer as measuring **6** verdict lines over 9 cases, and
-says "Three disks produce no verdict line whatsoever." Re-measured on this
-worktree at `6b9ed58`:
+Items 5 and 6 are marked DONE in task.md and reproduce as done here. Items 1–4
+are declared "Out of the gate's reach — tracked here, verified by hand" and are
+explicitly "not work for a `code` run"; they are already recorded in
+`docs/KNOWN_ISSUES.md` under *🟡 HIGH: Four "Checks That Cannot Fail" Remain
+Open, Outside the Gate's Reach* (verified: lines 15–124), so the Definition of
+Done's documentation requirement is already satisfied for them and needs no new
+entry from this run.
+
+### Measured on this worktree before planning (not taken on trust)
 
 ```
-python3 testing/verify-installed-disk.py --selftest   -> exit 0
-grep -cE "^BOOTABLE:|^NOT BOOTABLE"                   -> 7
-grep -c -- "--- selftest:"                            -> 9
-grep -cE "^ENCRYPTED:|^NOT ENCRYPTED:"                -> 7
+git log --oneline -1                                  -> fd69c47
+python3 testing/verify-installed-disk.py --selftest   -> exit 0, SELFTEST PASSED: 11/11
+grep -n "nine verdicts" testing/run-gate.sh           -> :19
 ```
 
-It is **7 of 9**, and **two** disks print nothing — not 6 and three. The two
-silent cases, identified by interleaving case headers with verdict lines:
+So 7b's premise holds exactly: the gate comment says nine, the suite reports 11.
+Prerequisites are present on this host (the two `mkfs.fat` cases ran, so
+`mtools` and `dosfstools` are installed — the selftest would have exited 2
+otherwise).
 
-| Silent case | Early return | Site |
+### One structural fact that governs the whole plan
+
+`testing/verify-installed-disk.py` holds **both** the implementation and its
+test harness in one file. The split that matters for the pipeline:
+
+| Region | Lines | Owner |
 |---|---|---|
-| `LUKS carrying the ESP type GUID is NOT bootable (the July 2026 shape)` | `fat is None` → no usable ESP | `verify-installed-disk.py:410-414` |
-| `an unpartitioned disk is NOT bootable` | no MBR 0x55AA signature | `verify-installed-disk.py:342-344` |
+| `ENC_*`/`BOOT_*` banner constants | 66–75 | shared contract |
+| `unknown_encryption_line()`, `inspect()` and its four early returns | 131–143, 383–559 | **implement** stage |
+| `_verdict()`, `_banner_lines()`, fixtures, `selftest()` case list and assertion loop | 666–928 | **test** stage |
 
-The reviewer's 6 was most likely taken before `121e893` added the ninth case
-(6/8). The *defect* is real and unchanged; only the count was stale. The
-direction of the fix is unaffected, but the implementer must not expect three
-cases to go red from the existing set — **two** will.
-
-The other two early returns, `no usable GPT` (`:350-352`) and `no EFI System
-Partition` (`:376-378`), are **unreachable by any current selftest case**. Giving
-them a banner with no case that exercises it would be adding exactly the kind of
-check that cannot fail that this task exists to close, so this plan adds a
-fixture for each. Total after the change: **11 cases, 11 verdict pairs.**
+The implement stage must not loosen, delete or re-word any assertion in
+`selftest()` to go green — in particular not the per-call-site reason
+assertions 7a adds, which are the whole point of 7a ("the selftest must assert
+the reason text, not just the `ENCRYPTION UNKNOWN:` prefix, or this reverts
+silently"). The way to green is to make each call site pass its own true reason.
 
 ## Files to touch
 
 | Path | Change |
 |---|---|
-| `testing/verify-installed-disk.py` | The only code file. Stage `test`: make `_verdict()` capture stdout, assert one boot banner and one encryption banner per case, add two fixtures/cases for the unreachable early returns. Stage `implement`: print a verdict banner before all four early returns in `inspect()`, with encryption reported as UNKNOWN. |
-| `docs/KNOWN_ISSUES.md` | One new `### 🟡 HIGH` entry under `## Active Issues` recording task.md items 1–4 as still open, each with its evidence and how it is verified by hand, plus the 6→7 measurement correction above. Required by the Definition of Done ("anything left unfixed is recorded ... rather than left as a green tick"); there is no such entry today (checked every heading in the file). |
+| `testing/verify-installed-disk.py` | 7a: add four per-site reason constants next to the existing banner constants; give `unknown_encryption_line()` a `reason` parameter; pass the site-true reason at each of the four call sites (`:392`, `:401`, `:428`, `:465`). 7a (test side): extend each selftest case tuple with an expected reason and assert it against the emitted encryption banner line. 7c: wrap `_verdict()`'s capture in `try/finally` so captured output is re-printed even when `inspect()` raises, and catch a raising case in the assertion loop so it is recorded as a failed verdict instead of aborting the suite. |
+| `testing/run-gate.sh` | 7b: in the `verify-installed-disk.py --selftest` bullet (lines 19–28), remove the hand-maintained count **and** the hand-maintained enumeration of cases; state instead that the case list lives in `selftest()` and that the count is derived at runtime by the existing `SELFTEST PASSED: N/N` grep at `:97`. Keep the historical "this said six while the suite reported 8/8" sentence — it is the reason the number is no longer written here. Comment-only; no executable line changes. |
 
-Nothing else. Both paths are outside `publish-packages.yml`'s trigger list
-(confirmed at `.github/workflows/publish-packages.yml:6-13`: `components/**`,
-`scripts/**`, `configs/**`, `brand/**`, `packaging/**`, two `build/` scripts —
-`testing/**` and `docs/**` are absent), so this change cannot republish a
-package to installed machines.
+Nothing else. No new files. No `docs/KNOWN_ISSUES.md` change (see *Will NOT do*).
 
 ## Interfaces added or changed
 
-In `testing/verify-installed-disk.py`:
-
 ```python
-# --- new module-level banner prefixes, so the printer and the assertions
-#     cannot drift apart ---
-BOOT_BOOTABLE     = "BOOTABLE:"
-BOOT_NOT_BOOTABLE = "NOT BOOTABLE"          # existing line continues " — N problem(s)..."
-ENC_ENCRYPTED     = "ENCRYPTED:"
-ENC_UNENCRYPTED   = "NOT ENCRYPTED:"
-ENC_UNKNOWN       = "ENCRYPTION UNKNOWN:"   # new
+# testing/verify-installed-disk.py — new module constants, beside BOOT_*/ENC_* (66-75).
+# One per early-return site. Each must be (a) true at its site, (b) distinct from
+# the other three, (c) short enough to sit on the banner's FIRST line after the
+# "ENCRYPTION UNKNOWN: " prefix (<= ~55 chars), (d) free of any claim that the
+# disk was unreadable at the two sites where it demonstrably was read.
+ENC_UNKNOWN_WHY_NO_MBR: str   # :392 — no MBR 0x55AA: nothing was read past sector 0
+ENC_UNKNOWN_WHY_NO_GPT: str   # :401 — GPT would not parse, so no partition was located
+ENC_UNKNOWN_WHY_NO_ESP: str   # :428 — GPT parsed and partitions listed; boot path failed first
+ENC_UNKNOWN_WHY_BAD_ESP: str  # :465 — same, plus: LUKS magic here was read only to explain the ESP failure
 
-def print_verdict(boot_line: str, encryption_line: str) -> None
-    """The two-line banner inside its '=' rules. The ONLY place that prints it."""
+# changed signature — was unknown_encryption_line()
+def unknown_encryption_line(reason: str) -> str:
+    """ENCRYPTION UNKNOWN banner. `reason` goes on the FIRST line, directly
+    after the prefix; the shared, always-true tail ('not a finding of "not
+    encrypted" — nothing scanned it') continues on indented lines below."""
 
-def not_bootable_line() -> str
-    """f'NOT BOOTABLE — {len(boot_failures)} problem(s) on the boot path'"""
+# changed call sites, one argument each
+inspect() :392 -> print_verdict(not_bootable_line(), unknown_encryption_line(ENC_UNKNOWN_WHY_NO_MBR))
+inspect() :401 -> print_verdict(not_bootable_line(), unknown_encryption_line(ENC_UNKNOWN_WHY_NO_GPT))
+inspect() :428 -> print_verdict(not_bootable_line(), unknown_encryption_line(ENC_UNKNOWN_WHY_NO_ESP))
+inspect() :465 -> print_verdict(not_bootable_line(), unknown_encryption_line(ENC_UNKNOWN_WHY_BAD_ESP))
 
-def unknown_encryption_line() -> str
-    """ENC_UNKNOWN + ': the disk was unreadable before the LUKS scan ran, so
-       this is not a finding of "not encrypted" — nothing scanned it'"""
+# selftest case tuple — widened from 5 fields to 6
+# (label, path, expected_exit, expected_boot_prefix, expected_enc_prefix, expected_enc_reason)
+#   expected_enc_reason is one of the four ENC_UNKNOWN_WHY_* constants for the
+#   four UNKNOWN cases (luks-as-esp, blank, no-gpt, no-esp) and None for the
+#   other seven. None means "assert the prefix only", never "skip the case".
 
-# --- changed ---
-def inspect(fh, bootloader_id) -> int
-    # signature UNCHANGED; exit codes UNCHANGED (0/1/3). Each of the four
-    # `return 1` early paths is now preceded by
-    #   print_verdict(not_bootable_line(), unknown_encryption_line())
-
-def _verdict(path, bootloader_id="nubiferos") -> tuple[int, str]
-    # WAS -> int. Now returns (exit_code, captured_stdout). Captures via
-    # contextlib.redirect_stdout into io.StringIO, then re-prints the captured
-    # text so the human/CI log is unchanged.
-
-def _banner_lines(output: str, prefixes: tuple[str, ...]) -> list[str]
-    # new; every line of `output` whose lstrip() starts with any prefix.
-
-def _build_esp_image(path, with_bootloader, branded_only=False,
-                     fat32_small_clusters=False, bogus_root_ent_count=0) -> None
-    # UNCHANGED.
-
-def _make_disk(path, esp_payload, root_is_luks1, luks_as_esp=False,
-               root_type_guid=LINUX_LUKS_GUID, include_esp=True) -> None
-    # new kwarg `include_esp`: when False, _write_gpt receives only the root
-    # entry, so NO partition carries the ESP type GUID — the honest shape of an
-    # install that produced no ESP. Needed to reach verify-installed-disk.py:376.
+# _verdict() — signature unchanged, (exit_code, stdout); behaviour changed:
+#   captured output is re-printed in a `finally`, then the exception re-raised.
 ```
 
-Selftest case tuples widen from `(label, path, expected_exit)` to:
-
-```python
-(label, path, expected_exit, expected_boot_prefix, expected_encryption_prefix)
-```
-
-The assertion per case, and the thing that must go red first:
-
-- exactly **one** line matching `(BOOT_BOOTABLE, BOOT_NOT_BOOTABLE)`, and it
-  starts with `expected_boot_prefix`
-- exactly **one** line matching `(ENC_ENCRYPTED, ENC_UNENCRYPTED, ENC_UNKNOWN)`,
-  and it starts with `expected_encryption_prefix`
-
-"Exactly one" is deliberate: `>= 1` would not catch a case printing nothing,
-which is the whole defect, and `>= 1` would not catch a refactor printing both
-banners twice. Note `ENC_UNKNOWN` does not begin with `ENC_ENCRYPTED` or
-`ENC_UNENCRYPTED`, so prefix matching stays unambiguous.
-
-**Hard constraint — do not reword the summary line.** `testing/run-gate.sh:97`
-greps `SELFTEST PASSED: [1-9][0-9]*/[1-9][0-9]* verdicts correct`. Keep that
-sentence exactly; a banner count may be added as an *extra* line, not instead of
-it. No other file in the repo greps the banner text (checked across `*.sh`,
-`*.py`, `*.yml`, `*.yaml`: zero consumers), so `ENCRYPTION UNKNOWN:` breaks no
-caller. The only other invocation of this script is
-`.github/workflows/component-tests.yml:142`, which reads the exit code only.
+Unchanged on purpose, because other things depend on them: exit codes 0/1/2/3;
+the `BOOT_*`/`ENC_*` prefixes; the `SELFTEST PASSED: N/N verdicts correct`
+summary line that `run-gate.sh:97` greps; `--selftest`'s exit 2 on a missing
+prerequisite.
 
 ## Order of work
 
-1. **(stage `test`) Make the existing assertion able to fail, before adding any
-   case.** Change `_verdict()` to return `(rc, output)`, add `_banner_lines()`,
-   widen the 9 existing case tuples with their expected prefixes, and assert
-   exactly-one-of-each. Run `python3 testing/verify-installed-disk.py
-   --selftest`. It **must** go red on exactly the two cases named in the
-   correction above. Save that output as the red evidence. This is first because
-   `_verdict()` compares only exit codes today: until the assertion reads stdout,
-   the fix in step 3 is unverifiable in precisely the way this task is about.
-2. **(stage `test`) Add the two cases that reach the unexercised early returns**,
-   both expecting exit `1`, `BOOT_NOT_BOOTABLE`, `ENC_UNKNOWN`:
-   - *no GPT*: inline, like the existing `blank` case — truncate to
-     `TOTAL_SECTORS * SECTOR`, write `0x55AA` at offset 510 and nothing else, so
-     the MBR check passes and `parse_gpt` raises → `:350-352`.
-   - *no ESP*: `_make_disk(..., include_esp=False, root_is_luks1=True)` → a GPT
-     whose only entry is the LUKS root, so `esps` is empty → `:376-378`.
-
-   Red count is now 4 of 11. Both new cases go red for the *reported* reason, not
-   the exit code: exit 1 is already correct for them today.
-3. **(stage `implement`) Give every exit path a banner.** Extract the existing
-   tail-of-`inspect()` banner into `print_verdict()` so there is one printer, and
-   call it with `unknown_encryption_line()` immediately before each of the four
-   `return 1`s at `:343`, `:351`, `:377`, `:411`. The final banner keeps its
-   current content and ordering. Verdict semantics do not change.
-4. **Prove it green.** `bash testing/run-gate.sh` → `GATE: PASS`, with
-   `SELFTEST PASSED: 11/11 verdicts correct`, and
-   `grep -cE "^BOOTABLE:|^NOT BOOTABLE"` over the selftest output → `11`, and the
-   encryption-line grep (widened to include `^ENCRYPTION UNKNOWN:`) → `11`.
-5. **Mutation evidence, per the Definition of Done — injected into a copy of the
-   tree, confirmed non-zero, restored.** At minimum:
-   - delete one `print_verdict()` call from an early return → selftest red with
-     "no boot verdict line", not a silent pass;
-   - swap one early return's `unknown_encryption_line()` for the
-     `NOT ENCRYPTED:` wording → red, since UNKNOWN is what that case expects.
-     This is the specific wrong answer task.md forbids, so it must be shown to
-     fail.
-
-   Record the commands and exit codes; do not merely assert they were run.
-6. **Write the `docs/KNOWN_ISSUES.md` entry** for items 1–4 and the measurement
-   correction. Last, because it should describe what actually ended up unfixed.
+1. **7b first — it is comment-only and independent.** Doing it first keeps it
+   out of the way of the red/green sequence, and it cannot affect either. Verify
+   with `bash -n testing/run-gate.sh` and by confirming the diff touches only
+   comment lines.
+2. **7a, test side (the red).** Add the four reason constants, widen the case
+   tuple, and assert `expected_enc_reason in enc_lines[0]` for the four UNKNOWN
+   cases. With `unknown_encryption_line()` still emitting one shared string,
+   this must go red — report which cases and with what message. This is what
+   makes `verify_red` fail for the right reason; 7b and 7c cannot produce a red,
+   so if this assertion is not in place the gate has nothing to go red on.
+3. **7a, implementation side (the green).** Add the `reason` parameter and pass
+   the site-true constant at each of the four call sites. Re-run: 11/11.
+   Two constraints while writing the banner text:
+   - `_banner_lines()` matches on `lstrip().startswith(prefix)`, and the loop
+     requires **exactly one** encryption line per case. No continuation line may
+     begin with `ENCRYPTED:`, `NOT ENCRYPTED:` or `ENCRYPTION UNKNOWN:` after
+     lstripping — the existing continuation starts lowercase `not a finding…`
+     for exactly this reason. Keep that property.
+   - The reason must land on the first banner line, otherwise the simple
+     `in enc_lines[0]` assertion in step 2 cannot see it.
+4. **7c.** `try/finally` in `_verdict()` around the capture, re-printing
+   `buf.getvalue()` before the exception propagates (the `redirect_stdout`
+   context exits before the `finally` body, so the re-print reaches the real
+   stdout). Then, in the assertion loop, catch `Exception` from `_verdict()`,
+   `traceback.print_exc()`, and append
+   `f"inspect() raised {type(exc).__name__}: {exc}"` as that case's problem so
+   the suite still prints its summary and still reports `SELFTEST FAILED: n/N`.
+   A crash must be reported as a failed case — never as a pass, and never as a
+   verdict about the disk. Last because it is pure diagnostics and has no red of
+   its own; doing it earlier would blur the step-2 red.
+5. **Demonstrate each touched check can fail, per the Definition of Done.**
+   Inject into a **copy**, confirm the non-zero exit, delete the copy:
+   - 7a: swap the reasons passed at `:428` and `:465` → two cases red with
+     "expected encryption verdict … reason" messages. Also re-confirm the
+     reviewer's own mutation still bites: replace one site's
+     `unknown_encryption_line(...)` with a literal `NOT ENCRYPTED:` line → red.
+   - 7c: `raise EOFError("injected")` at the top of `inspect()`. Before the
+     step-4 change: bare traceback, no per-case diagnostics, no summary. After:
+     the captured diagnostics print, the case is recorded, exit 1 with a summary.
+   - 7b: not demonstrable by a test (no test proves a comment accurate — same
+     class as task.md item 3). Verified by reading the diff against the measured
+     `SELFTEST PASSED: 11/11`.
+6. **`bash testing/run-gate.sh`** — the pipeline's gate, per
+   `.orchestrator/project.yaml:34`. Must end `GATE: PASS` (component suites
+   167 tests + selftest 11/11).
+7. **Record the numbers you measured** in the implement stage's own notes, not
+   as a claim copied from here. If the count ever stops being 11, 7b's premise
+   says do not hand-write the new number into `run-gate.sh`.
 
 ## Will NOT do
 
-- **Items 1 and 2 — `testing/test-install-bootloader.sh`.** Needs root, loop
-  devices, `cryptsetup` and both grub-install platforms; unprivileged it exits 2.
-  No change to it, because this run cannot execute it and so cannot show the
-  narrowed grep or the `if out:` guard failing for the right reason. Recorded in
-  `KNOWN_ISSUES.md` instead.
-- **Item 3 — the wrong comment in `configs/security/security-monitor.sh`.** No
-  test proves a comment accurate, and `configs/**` is a `publish-packages.yml`
-  trigger path. Recorded, not edited.
-- **Item 4 — the six unverified findings.** Reproduction work, and the property
-  suites need pytest+hypothesis that PEP 668 blocks here. Recorded with the
-  reproduction each needs, fixed by nobody on the strength of the report.
-- **Change any exit code, or add one.** task.md is explicit: the early returns
-  are all NOT bootable, so `1` stays correct. This is about what is reported.
-- **Hoist the LUKS scan above the early returns** so those disks get a real
-  encryption answer instead of UNKNOWN. Considered: it would make the
-  LUKS-as-ESP case report ENCRYPTED and would be a truer answer. Rejected — it
-  restructures `inspect()` well beyond what item 6 asks ("what is REPORTED, not
-  ... the verdict"), and UNKNOWN is the honest report for a scan that did not
-  run. A reader seeing the LUKS-as-ESP note above an UNKNOWN line is why
-  `unknown_encryption_line()` must say *why* it is unknown.
-- **Touch `testing/run-gate.sh`**, `.orchestrator/project.yaml`, or
-  `.orchestrator/task.md`. The gate is the project's to choose, and its
-  `SELFTEST PASSED: N/N verdicts correct` contract is a constraint on this work,
-  not a thing to relax.
-- **Wire `build/setup-calamares-minimal.sh` into anything**, add any `|| true`,
-  or add a `tee` without `pipefail`.
-- Anything in `packaging/`, anything needing the GPG passphrase or org-level
-  GitHub secrets, and any new pip dependency — the selftest must keep running on
-  `mtools` + `dosfstools` alone, both present on this host.
+- **Add, remove or rename any selftest fixture or case.** The count stays 11.
+  `docs/KNOWN_ISSUES.md:118-124` and `.orchestrator/tests-written.md` both quote
+  11/11; changing the number would make two documents stale to fix a complaint
+  about a stale number. Item 7 asks for nothing new to be covered.
+- **A 12th case for 7c.** A fixture that makes `inspect()` raise is buildable —
+  a GPT header whose `entries_lba` points past EOF raises `EOFError` from
+  `read_at()` inside `parse_gpt()`, and only `ValueError` is caught at `:399` —
+  but adding it would abort the pre-fix suite before its summary printed, which
+  muddies the step-2 red that `verify_red` depends on. It is also a different
+  defect (an uncaught `EOFError` path) from the one 7c describes. task.md's
+  Definition of Done explicitly accepts "a mutation or an injected failure" as
+  the demonstration, which step 5 does. If that `EOFError` path is to be closed,
+  it belongs in a new task.md item, not here.
+- **Hoist the LUKS scan above the early returns** so the four sites could print
+  a real encryption verdict. The pr-reviewer called the existing decision not to
+  "sound and well argued"; 7a is about the stated reason, not the verdict.
+- **Change any exit code**, including inventing one for "not bootable,
+  encryption unknown" — task.md forbids it explicitly.
+- **Touch the `SELFTEST PASSED: N/N` contract or the `grep` at
+  `run-gate.sh:97`.** 7b is satisfied by deleting a hand-maintained number, not
+  by relaxing the runtime check that derives it.
+- **Any new `docs/KNOWN_ISSUES.md` entry.** Items 1–4 are already recorded there
+  with their evidence; item 7 is being fixed, not deferred. If any of 7a/7b/7c
+  is left unfixed, that one must be added there with its evidence before the run
+  is called done.
+- **Anything under `components/`, `scripts/`, `configs/`, `brand/`,
+  `packaging/`, `build/build-debs.sh` or `build/publish-repo.sh`.** Confirmed at
+  `.github/workflows/publish-packages.yml:5-13`: those are the trigger paths for
+  the package publisher, which versions every package `-build.<run>` and ships
+  it to installed machines via the six-hourly updater. `testing/**` is not among
+  them, so this plan's blast radius is nil.
+- **Wire `build/setup-calamares-minimal.sh` into anything** (CLAUDE.md
+  prohibition; a CI guard enforces it).
+- **Items 1–4, and widening the gate.** task.md settles both: items 1–4 cannot
+  go red under this gate, and `tests/security/*.sh` would be "adding more checks
+  that cannot fail".
 
-## CLAUDE.md claims I could not confirm
+## CLAUDE.md claims I could not confirm against the repo
 
-- **`.kiro/specs/modern-cloud-auth/` does not exist in this worktree.** CLAUDE.md
-  names it twice (Project State, and "Current Focus ... Spec:"). `.kiro/specs/`
-  contains only `custom-linux-distro/` plus a `tasks.md`. Nothing in this plan
-  depends on it, but the pointer is dead as written.
-- Everything else CLAUDE.md names and this plan touches or cites was verified
-  present: `testing/run-gate.sh`, `testing/verify-installed-disk.py`,
-  `testing/test-install-bootloader.sh`, `testing/test-iso-boot.sh`,
-  `testing/launch-vm.sh`, `testing/verify-iso-contents.sh`, all four
-  `installer/calamares/` files in the Key Files table, 13 `scripts/calamares-*.sh`,
+- **`.kiro/specs/modern-cloud-auth/`** does not exist. CLAUDE.md names it twice
+  (the "Current Focus" spec pointer); `.kiro/specs/` contains only
+  `custom-linux-distro`. The pr-reviewer flagged the same thing. Nothing in this
+  plan depends on it, but the pointer is dead.
+- Every other path CLAUDE.md names that this plan relies on was verified to
+  exist: `installer/calamares/{settings.conf,modules/{bootloader,fix-dev-mounts,partition}.conf}`,
   `scripts/grub-install-luks-wrapper.sh`, `build/build-iso.sh`,
-  `build/setup-calamares-minimal.sh` (present on disk, correctly not wired into
-  CI), `.github/workflows/build-iso.yml`, `docs/KNOWN_ISSUES.md`, `docs/fixes/`.
-- Neither `CLAUDE.md` nor `.orchestrator/task.md` carried a truncation warning;
-  both were read in full.
+  `.github/workflows/build-iso.yml`, `docs/KNOWN_ISSUES.md`, `docs/fixes/`.
+- CLAUDE.md's "Testing / Quick Test Cycle" says "Push to `trunk` triggers
+  GitHub Actions build", which its own *ISO Build Policy* section contradicts
+  ("Pushes NEVER trigger ISO builds"). Not load-bearing here — this run touches
+  only `testing/**` and triggers neither — but the two sections disagree.
+- Neither `.orchestrator/task.md` nor `CLAUDE.md` carried a truncation warning,
+  so both were read in full.
