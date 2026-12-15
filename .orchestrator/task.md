@@ -46,7 +46,41 @@ of `testing/run-gate.sh`.
 
 ## Scope — gateable, and therefore the work a `code` run should do
 
-### 6. `testing/verify-installed-disk.py` — 6 of 9 selftest cases print no verdict at all
+### 7. The three amendments the `pr-reviewer` left open on item 6
+
+From run `20261215T003946-code-438cf0`: security-reviewer APPROVE, pr-reviewer
+AMEND. None is critical; all three are the same family as everything else in this
+file — a claim that does not hold, or a check that cannot see what it asserts.
+
+**7a. `unknown_encryption_line()` states a reason that is false at half its call
+sites.** `testing/verify-installed-disk.py:131-143`, called at `:392`, `:401`,
+`:428`, `:465`. The line says "the disk was unreadable before the LUKS scan ran".
+True at `:392` (no MBR signature) and `:401` (no usable GPT). **False** at `:428`
+(no ESP-type partition) and `:465` (LUKS wearing the ESP GUID): both read the
+disk fine, parsed the GPT, and enumerated every partition first. On the
+`luks-as-esp` fixture the tool prints positive evidence that it read the disk and
+identified a LUKS container, then four lines later asserts it was unreadable.
+
+Give the reason per call site — "nothing scanned for LUKS" is the shared truth;
+*why* differs. The selftest must assert the reason text, not just the
+`ENCRYPTION UNKNOWN:` prefix, or this reverts silently.
+
+**7b. `testing/run-gate.sh:19-24` understates the suite again.** It says nine
+verdicts; the suite reports 11/11. This is the second time that number has gone
+stale, and it is stale *inside the comment that documents the staleness* —
+evidence the count should not be hand-maintained. Either derive it or stop
+asserting a number there; a wrong count is worse than no count.
+
+**7c. `_verdict()` discards captured diagnostics when `inspect()` raises.** A
+case that crashes loses the output that would say why, which is the one moment
+the diagnostics matter most.
+
+### 6. `verify-installed-disk.py` — early returns printed no verdict — DONE (f894b98)
+
+Fixed by run `20261215T003946-code-438cf0`, the first clean 6/6 pass.
+`print_verdict()` is now the sole printer and every exit path goes through it;
+banner prefixes are constants the selftest asserts against; 11/11 verdicts, with
+assertions on output rather than exit code alone.
 
 Found by the `pr-reviewer` persona on run `20261214T161837-code-133c4b`, which
 returned BLOCK. Not yet fixed, and the last open finding from that review.
