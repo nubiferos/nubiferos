@@ -283,10 +283,48 @@ echo ""
 echo "--- Test 6: Secret Scanning ---"
 
 if command -v gitleaks &>/dev/null; then
-    # Create test files with and without secrets
+    # Two fixture repos: one clean, one carrying a planted secret. task.md
+    # item 10: the clean-repo case alone proves secret-scan.sh exits 0 on a
+    # repo with nothing to find, which is true whether or not gitleaks ever
+    # reads a byte off disk. It does not prove detection works at all. The
+    # second repo below exists to prove the positive direction: a real
+    # finding, against the project's own gitleaks.toml, is reported and
+    # causes the documented exit 1 -- not a default-ruleset coincidence, not
+    # an allowlist swallow, and not a setup error being mistaken for either
+    # verdict.
+    #
+    # Direction 1 -- clean repo, no secret anywhere.
     mkdir -p "${TEMP_DIR}/test-repo"
     echo "normal code here" > "${TEMP_DIR}/test-repo/clean.py"
-    
+
+    # Direction 2 -- dirty repo, one planted secret matching NubiferOS's own
+    # "aws-credential-export" rule in security/gitleaks.toml
+    # (regex: export\s+(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN)\s*=).
+    # Asserting on that specific RuleID -- not just "some finding" -- proves
+    # the repo's own config was loaded rather than gitleaks' bundled default
+    # rules (useDefault = true is also set, so a default-rule hit alone would
+    # prove nothing about the project's config).
+    #
+    # The path and the secret value are both chosen to walk around
+    # gitleaks.toml's own [allowlist], not luck:
+    #   - [allowlist].paths has unanchored 'test.*', 'example.*', 'mock.*',
+    #     'fixture.*', '.*\.md$', '.*\.txt$', 'docs/.*' -- so the directory
+    #     and filename below contain none of those words and the file is
+    #     neither .md nor .txt. (The clean fixture above is deliberately left
+    #     named "test-repo" -- it is allowed to be allowlisted, since all it
+    #     needs to prove is "no finding", and that is also what it already
+    #     tested before this change.)
+    #   - [allowlist].regexes has 'EXAMPLE_.*', 'YOUR_.*_HERE', '<.*>',
+    #     '\$\{.*\}' and 'echo.*export\s+AWS' -- so the planted value is an
+    #     opaque literal with no EXAMPLE/PLACEHOLDER/YOUR_..._HERE/angle-
+    #     bracket/brace-interpolation token in it, and the line is a bare
+    #     `export ...=...`, never `echo "export ..."`.
+    mkdir -p "${TEMP_DIR}/dirty-repo"
+    cat > "${TEMP_DIR}/dirty-repo/leaked-creds.sh" << 'EOF'
+#!/bin/bash
+export AWS_SECRET_ACCESS_KEY=zK9mQ2vLpN7hT4wXsRfBdC6eYaJ3oGu8iEtMnHqW
+EOF
+
     # Third instance of the positional-argument defect: secret-scan.sh exits 2
     # on a positional argument. This one did not show up in the failure count,
     # because log_pass was called on BOTH branches -- the script printed
@@ -309,6 +347,33 @@ if command -v gitleaks &>/dev/null; then
         fi
     else
         log_fail "Secret scanning script failed on a clean repo"
+    fi
+
+    # Direction 2's assertion needs the exact exit code (0 = undetected,
+    # 1 = found, 2 = script error are three different verdicts, not two), so
+    # it cannot use the if/else-on-truthiness idiom above -- that idiom can
+    # only tell zero from nonzero. set +e/-e brackets the one call that is
+    # allowed to return nonzero without tripping this script's own `set -e`.
+    set +e
+    "${SECURITY_SCRIPTS}/secret-scan.sh" \
+            --path "${TEMP_DIR}/dirty-repo" \
+            --output "${TEMP_DIR}/secret-output-dirty" \
+            --quiet
+    dirty_exit=$?
+    set -e
+
+    if [ "${dirty_exit}" -eq 1 ]; then
+        if [ -f "${TEMP_DIR}/secret-output-dirty/secrets.json" ] && \
+           jq -e 'any(.[]; .RuleID == "aws-credential-export")' \
+                "${TEMP_DIR}/secret-output-dirty/secrets.json" >/dev/null 2>&1; then
+            log_pass "Secret scanning detects planted AWS credential export (RuleID aws-credential-export)"
+        else
+            log_fail "Secret scanning exited 1 on the dirty repo but secrets.json carries no aws-credential-export finding"
+        fi
+    elif [ "${dirty_exit}" -eq 0 ]; then
+        log_fail "Secret scanning did not detect the planted AWS credential export (exit 0 on a repo with a secret in it)"
+    else
+        log_fail "Secret scanning script errored (exit ${dirty_exit}) setting up the dirty-repo case -- not a detection verdict either way"
     fi
 else
     log_skip "Secret scanning (gitleaks not installed)"

@@ -3,161 +3,36 @@ status: open
 verdict: APPROVE
 ---
 
-# Security review — stage `review`, pipeline `code`
+# Security review — stage `review`, pipeline `code` — run 20261215T035303-code-eabd70
 
-**Date:** 2026-12-14
-**Reviewer:** security-reviewer
-**Diff reviewed:** `git diff origin/trunk...HEAD` (branch `work/code-run` vs. the
-resolved default branch `origin/trunk`, via `git symbolic-ref --short
-refs/remotes/origin/HEAD`). Working tree is clean; all changes are already
-committed on this branch (commits through `27f60cb`).
+**Date:** 2026-12-14 (session clock; repo's own dev-cycle date is "Dec 2026")
+**Diff reviewed:** `git diff origin/trunk...HEAD` (working tree is clean, nothing staged
+separately; `origin/HEAD` resolves to `trunk`, not `main`, as this repo's CLAUDE.md predicts).
+Five files changed: `.orchestrator/plan.md`, `.orchestrator/tests-written.md`,
+`docs/KNOWN_ISSUES.md`, `scripts/security/secret-scan.sh`, `tests/security/test_pipeline_integration.sh`.
+This is task.md item 10 ("secret detection is only tested in the direction that proves
+nothing") per `.orchestrator/plan.md`.
 
-## Scope of the diff
+This report replaces the previous `.reviews/security-reviewer.md` (APPROVE, run
+`20261215T003946-code-438cf0`, about items 6/7 — already closed by `145336b` and not an
+input to this plan). That prior content is superseded below.
 
-4 files, 649 insertions / 285 deletions:
+## What I did
 
-| File | Nature |
-|---|---|
-| `testing/verify-installed-disk.py` | Product-adjacent: a local, offline, read-only disk-image verifier used by `testing/run-gate.sh --selftest` and CI. The only file with behavioral/runtime code changes. |
-| `docs/KNOWN_ISSUES.md` | Documentation only — new entry recording task.md items 1–4 as open, plus a measurement correction. |
-| `.orchestrator/plan.md` | Orchestrator process artifact (this pipeline's own plan document), not shipped code. |
-| `.orchestrator/tests-written.md` | Orchestrator process artifact (test report for the `test` stage), not shipped code. |
-
-This matches the plan's "Files to touch" table exactly — no file outside that
-table was changed. I independently confirmed via `.github/workflows/
-publish-packages.yml:6-13` that its trigger paths (`components/**`,
-`scripts/**`, `configs/**`, `brand/**`, `packaging/**`, two `build/` scripts)
-do not include `testing/**`, `docs/**`, or `.orchestrator/**`, so this diff
-cannot cause a package to be republished to installed machines via the
-six-hourly updater.
-
-I also ran the unmodified result of this diff directly:
-`python3 testing/verify-installed-disk.py --selftest` → exit 0,
-`SELFTEST PASSED: 11/11 verdicts correct`, matching the plan's target exactly
-(11 cases, up from 9; the two previously-silent early-return cases and two
-newly-added fixtures all now print both verdict banners). I did not run
-`bash testing/run-gate.sh` itself (component-suite side effects were out of
-scope for a security pass) but the selftest is the half of the gate this diff
-touches.
-
-## Per-file findings
-
-### `testing/verify-installed-disk.py`
-
-**Secrets:** none. No new string literals resemble AWS/GitHub tokens or key
-material; the only new constants are banner-prefix labels (`BOOTABLE:`,
-`NOT BOOTABLE`, `ENCRYPTED:`, `NOT ENCRYPTED:`, `ENCRYPTION UNKNOWN:`).
-
-**Supply chain:** the only new imports are `contextlib` and `io` (stdlib, used
-for `redirect_stdout`/`StringIO` to capture the self-test's own output for
-assertion purposes). No new third-party dependency, no `pip install`, no
-container/base-image change.
-
-**Outbound network & execution:** none added. The script still only opens a
-local file handle (`fh`) passed in by its caller and does raw-byte parsing
-(MBR/GPT/FAT/LUKS header bytes); no `subprocess`, `socket`, `urllib`, or
-`os.system` call was touched by this diff. The pre-existing helper functions
-that do shell out to `mformat`/`mkfs.fat` (`_build_esp_image`, `_make_disk`)
-are explicitly noted in the plan as UNCHANGED and the diff confirms it — only
-a new `include_esp` keyword and a few lines of GPT-entry-list construction
-were added to `_make_disk`, no new subprocess invocation.
-
-**Language smells:** no `eval`, `exec`, `pickle.loads`, `yaml.load`, or
-`shell=True`. `contextlib.redirect_stdout`/`io.StringIO` are safe, standard
-uses for capturing a subprocess-free function's own `print()` output inside
-the same process — there's no code-generation or deserialization risk here.
-
-**Behavioral correctness of the security-relevant logic:** this file's job is
-literally to answer "is this disk encrypted?" for NubiferOS's installed-disk
-verification, so I checked the one subtle point that could turn into a false
-assurance: the four early-return sites now each print `unknown_encryption_line()`
-rather than `NOT ENCRYPTED:` or (worse) `ENCRYPTED:`. This matters because a
-disk that fails before the LUKS scan has not been shown to be unencrypted —
-reporting `NOT ENCRYPTED:` would be a false negative (claims a real finding
-that was never made), and reporting `ENCRYPTED:` would be a false positive
-(claims a security property that was never checked) on a disk that might
-genuinely be unencrypted. The diff's `unknown_encryption_line()` text is
-explicit that encryption was never scanned ("the disk was unreadable before
-the LUKS scan ran ... nothing scanned it"), and the plan's "Will NOT do"
-explicitly rejects hoisting the LUKS scan above the early returns (which would
-have been a bigger, riskier restructuring) in favor of this honest UNKNOWN —
-a reasonable, conservative choice for a verification tool whose whole purpose
-is not reporting findings it didn't make. I verified by reading the code at
-the four call sites (`:343`, `:351`, `:377`, `:411` in the pre-change
-numbering) that `unknown_encryption_line()` is what's actually wired in, not
-`NOT ENCRYPTED:` or a hardcoded `ENCRYPTED:`, and the live selftest run above
-confirms each of the affected cases reports `ENCRYPTION UNKNOWN:`, not a wrong
-answer.
-
-The one check I could not independently verify without modifying the
-reviewed file (which I avoid, per my scope) is the mutation-evidence claim in
-`.orchestrator/tests-written.md`/the plan — that deleting a `print_verdict()`
-call or swapping in `NOT ENCRYPTED:` wording turns the selftest red. I did
-not perform that mutation myself since it would require editing the file
-under review; I instead confirmed the weaker but sufficient property directly:
-running the unmodified selftest shows each of the four early-return cases
-emitting *exactly one* boot-banner line and *exactly one* encryption-banner
-line with the expected prefix, and the assertion logic (`_banner_lines`,
-exact-match-of-one check in the per-case loop) reads as attached to real
-`inspect()` stdout via `_verdict()`'s `contextlib.redirect_stdout`, not to a
-pre-computed/stubbed value. I find no evidence of a stub or an assertion that
-can't fail.
-
-### `docs/KNOWN_ISSUES.md`
-
-Documentation-only addition. It records four already-existing, unfixed gaps
-in this repo's *other* verification tooling (the privileged bootloader test,
-a security-monitor.sh comment, and six unverified findings about the security
-test suites and vuln-scan wiring, including that `build-iso.yml` computes
-`VULN_CRITICAL`/`VULN_HIGH` with nothing reading them, and that
-`scripts/security/` gating wrappers have zero callers because `build-iso.yml`
-calls `syft`/`grype` directly with `|| true`). These are real, pre-existing
-gaps the entry neither fixes nor worsens — it makes them visible instead of
-leaving a green gate imply they're covered, which is precisely what's wanted.
-I flag only that these are **substantive open security-tooling gaps** (vuln
-scan results discarded, test suites that may assert nothing) worth escalating
-to a human owner for prioritization — not because this diff should have fixed
-them (the plan explicitly and correctly scopes them out: no root, no GPG/org
-secrets, no new pip dependency available here, and `configs/**` is itself a
-publish-trigger path that shouldn't be touched casually), but because a
-report that sits in `KNOWN_ISSUES.md` only has effect if someone reads it.
-
-### `.orchestrator/plan.md`, `.orchestrator/tests-written.md`
-
-Process/report documents for this pipeline run. No executable content, no
-secrets, no agent-surface or permission changes. Out of scope for the
-per-file checklist beyond confirming they match what's in the repo (spot
-checked: the plan's claimed `publish-packages.yml:6-13` trigger list and the
-`run-gate.sh:97` grep regex match the actual files).
-
-## Agent surfaces / MCP / hooks
-
-No changes to `.claude/agents`, `.claude/settings*.json`, `.mcp.json`, hooks,
-or `.kiro/hooks` in this diff (confirmed: none of those paths appear in the
-file list above). `.claude/settings.json` exists in the tree but is untouched
-by this diff.
-
-## Threat model
-
-No `docs/threat-model.md` exists in this repo, and `CLAUDE.md`'s only
-dedicated security section ("Security Design") concerns the installer-only
-ISO and LUKS1 design choices, neither of which this diff touches (confirmed:
-`installer/calamares/`, `scripts/calamares-*.sh`, and the GRUB/LUKS
-bootloader logic are all absent from this diff's file list).
-
-## Verdict rationale
-
-Nothing in this diff introduces a secret, a new dependency, a new network or
-subprocess call, an unsafe deserialization/eval pattern, or a permission/
-agent-surface change. The one security-relevant behavior change (what gets
-reported when the disk-encryption scan never ran) moves from "says nothing"
-to "says UNKNOWN, with a stated reason," which is the more honest answer and
-matches the plan's explicit, reasoned rejection of the alternative (hoisting
-the LUKS scan, which would have been riskier). The `docs/KNOWN_ISSUES.md`
-addition documents, rather than hides, four pre-existing and real security-
-tooling gaps. I found no Critical or must-fix issues.
-
-verdict: APPROVE
+- Read the full diff for all five changed files.
+- Read `scripts/security/secret-scan.sh` in full (not just the diff hunk) to check the
+  fixed scan invocation for injection risk, quoting, and side effects.
+- Ran `bash tests/security/test_pipeline_integration.sh` directly — 24/0/0, including the
+  new Test 6 dirty-repo case actually detecting the planted credential and the clean case
+  still passing.
+- Ran `bash testing/run-gate.sh` — `GATE: PASS`.
+- Checked `git status` / `git log --all -- .scratch-probe` to confirm the diagnostic fixture
+  the `test`-stage report mentions creating by hand was deleted and left no trace in history
+  or the working tree.
+- Checked `security/gitleaks.toml` for any vendored-path exclusion related to an incidental
+  finding surfaced in `.orchestrator/tests-written.md` (see Notes below). Did not run a
+  full-repo `gitleaks dir .` myself — that command isn't in this session's pre-approved
+  tool list and isn't needed to judge the diff itself.
 
 ## Critical
 
@@ -165,26 +40,66 @@ None.
 
 ## Should fix before merge
 
-None. (No findings in this diff rise to this level.)
+None in the diff itself.
 
 ## Notes / nits
 
-- The four items newly logged in `docs/KNOWN_ISSUES.md` (bootloader-test
-  assertion specificity, an empty-array parsing guard, a misleading comment,
-  and — most security-relevant — `build-iso.yml`'s `VULN_CRITICAL`/`VULN_HIGH`
-  being computed and never read, plus zero-caller `scripts/security/`
-  wrappers meaning `grype`/`syft` run unwrapped with `|| true`) are real and,
-  per the entry's own text, not gateable by this pipeline. They are not a
-  defect in this diff, but I'd flag them to a human for prioritization since
-  they represent an actual vulnerability-scanning blind spot in the release
-  pipeline, independent of this change.
-- I deliberately did not perform the mutation-test experiments (deleting a
-  `print_verdict()` call, swapping in wrong wording) myself, since doing so
-  would require editing the file under review; I relied on running the
-  unmodified selftest instead, which is sufficient to confirm the checked-in
-  behavior is correct and not stubbed. If stronger proof of discriminating
-  power is wanted, re-run the mutation steps described in
-  `.orchestrator/plan.md` step 5 against a disposable copy.
-- `read full file: testing/verify-installed-disk.py` if a future reviewer
-  wants to re-verify the four early-return call sites directly rather than
-  relying on the diff hunks and the live selftest run reproduced above.
+1. **The production fix is a genuine, well-justified security improvement, not just a test
+   fixture.** `scripts/security/secret-scan.sh:189-224` changes `gitleaks detect --source
+   "$SCAN_PATH"` to `gitleaks dir "$SCAN_PATH"`. The old call used gitleaks' git-history
+   scanner (not the filesystem scanner) without `--no-git`, so pointing it at a path with no
+   enclosing `.git` scanned nothing and silently reported "No secrets found" / exit 0; pointed
+   inside a real repo it scanned that repo's committed history instead of the path named by
+   `--path`. Every prior "clean" verdict from this wrapper was a statement about zero scanned
+   input, not about the target path — a real production defect, confirmed by this stage's own
+   test run (`✓ PASS: Secret scanning detects planted AWS credential export`) and matching
+   `.github/workflows/security-scan.yml:85`'s existing `gitleaks dir .` invocation. No
+   `--source`/positional-arg confusion remains; `$SCAN_PATH` stays quoted, so no shell-injection
+   change here.
+
+2. **The planted "secret" in the test fixture is not a real credential and is never
+   committed.** `tests/security/test_pipeline_integration.sh` writes
+   `export AWS_SECRET_ACCESS_KEY=zK9mQ2vLpN7hT4wXsRfBdC6eYaJ3oGu8iEtMnHqW` via heredoc into a
+   file under `${TEMP_DIR}/dirty-repo/`, i.e. a `mktemp -d` directory created and destroyed at
+   test-run time — it never lands in the git tree. Confirmed no stray fixture file was
+   committed (`git status` clean, `git log --all -- .scratch-probe` empty — the hand-probe
+   fixture the test-stage report describes creating was deleted before that stage finished).
+   No action needed; flagged only because a reviewer scanning for literal credential-shaped
+   strings in a diff should know this one is intentional and inert.
+
+3. **No agent-surface, dependency, or supply-chain changes.** No `.claude/`, `.mcp.json`,
+   hooks, Dockerfiles, or package manifests touched; no new direct dependency added; the
+   `GITLEAKS_VERSION="8.18.4"` pin inside `install_gitleaks()` (used only if gitleaks is
+   absent) is untouched by this diff and therefore out of this review's scope — but it's worth
+   recording that it still lags the `8.30.1` this host and CI actually run, so the
+   never-exercised install path would silently fetch an older gitleaks than what validated this
+   fix. Not a regression introduced here.
+
+4. **Incidental finding surfaced by the test-stage's own investigation, not by me, and not
+   part of this diff — recorded here so it isn't lost:** `.orchestrator/tests-written.md`
+   reports that a hand probe of `secret-scan.sh` against a real git repo returned 7
+   `generic-api-key` hits in already-committed, vendored files under
+   `components/workspace-manager/aws/dist/awscli/botocore/data/.../service-2.json`. I checked
+   `security/gitleaks.toml` and confirmed there is no allowlist entry for that vendored path.
+   Whether those hits are real secrets, benign AWS SDK example/documentation strings, or
+   already caught and triaged by CI's `gitleaks dir .` run is unverified by either the test
+   stage or by me — I did not run a full-repo scan or touch `gitleaks.toml` (editing the
+   allowlist is explicitly forbidden by this item's plan, and investigating pre-existing
+   vendored content is outside item 10's scope). This does not block item 10, which is
+   correctly scoped to the test-direction defect and its one-line production fix; it is a
+   candidate follow-up item for whoever owns `security/gitleaks.toml` triage.
+
+5. **No language smells, no `eval`/`exec`, no unquoted shell expansion, no `shell=True`
+   equivalent, no new outbound network calls.** The only new control-flow idiom
+   (`set +e` / capture `$?` / `set -e` bracketing the one call allowed to return nonzero in
+   `test_pipeline_integration.sh`) is a correct, narrowly-scoped way to distinguish exit 0/1/2
+   under `set -e`, and it is used exactly once, around exactly the call that needs it.
+
+## Conclusion
+
+Zero Critical and zero Should-fix findings against the actual diff. The change set does what
+the plan describes: a test that previously proved nothing now proves both directions, and it
+drove a real, narrowly-scoped production fix (git-history scanner → filesystem scanner,
+matching CI's own long-standing invocation) rather than papering over the gap with a weaker
+assertion or a loosened allowlist. Verified independently: full security integration suite
+24/0/0 and `testing/run-gate.sh` → `GATE: PASS` on this worktree at HEAD. **verdict: APPROVE.**

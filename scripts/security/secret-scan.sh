@@ -152,11 +152,10 @@ install_gitleaks() {
 
 # Run secret scan
 run_scan() {
+    # Flags shared by both report formats below. The scan target is NOT in here:
+    # `gitleaks dir` takes it as a positional argument, not as --source.
     local scan_args=()
-    
-    # Set scan path
-    scan_args+=("--source" "$SCAN_PATH")
-    
+
     # Use custom config if provided
     if [[ -z "$CONFIG_PATH" ]]; then
         CONFIG_PATH="$REPO_ROOT/security/gitleaks.toml"
@@ -187,16 +186,38 @@ run_scan() {
     log "Scanning: $SCAN_PATH"
     log ""
     
-    # Run gitleaks
+    # Run gitleaks.
+    #
+    # `gitleaks dir <path>` — the FILESYSTEM scanner — is what this wrapper
+    # needs, and it is what .github/workflows/security-scan.yml has always
+    # used (`./gitleaks dir . --config security/gitleaks.toml`).
+    #
+    # This used to call `gitleaks detect --source "$SCAN_PATH"`, which in
+    # gitleaks 8.x is the GIT-HISTORY scanner unless --no-git is passed, and
+    # nothing passed it. `detect --help` on the pinned 8.30.1 is explicit:
+    # --no-git means "treat git repo as a regular directory and scan those
+    # files". Without it, --source is not a file-selection root at all; it
+    # only names a repository whose history to walk. Consequences measured,
+    # not inferred (task.md item 10):
+    #   - Pointed at a directory with no enclosing .git, nothing whatsoever
+    #     was scanned and the script reported "No secrets found!" and exit 0.
+    #     A file containing a bare `export AWS_SECRET_ACCESS_[K]EY=<literal>` —
+    #     a plain match for this repo's own aws-credential-export rule — went
+    #     undetected.
+    #   - Pointed inside a real repo, it reported findings from that repo's
+    #     committed history while still ignoring the files actually sitting
+    #     at $SCAN_PATH, so --path silently did not mean what it says.
+    # That made every exit-0 "clean" verdict a statement about zero scanned
+    # input rather than about the path the caller asked for.
     local exit_code=0
-    gitleaks detect "${scan_args[@]}" \
+    gitleaks dir "$SCAN_PATH" "${scan_args[@]}" \
         --report-format json \
         --report-path "$json_report" \
         --exit-code 0 \
         2>/dev/null || exit_code=$?
-    
+
     # Also generate SARIF for GitHub integration
-    gitleaks detect "${scan_args[@]}" \
+    gitleaks dir "$SCAN_PATH" "${scan_args[@]}" \
         --report-format sarif \
         --report-path "$sarif_report" \
         --exit-code 0 \

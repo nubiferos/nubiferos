@@ -120,10 +120,64 @@ reproduced say so explicitly, with the observed output as evidence.
   `log_pass`-on-both-branches shape with a failing call: the suite went green at
   exit 0, which is precisely the defect removed.
 
-  **Still open, deliberately out of that fix's scope**: the fixture is a clean repo
-  with **no planted secret**, so positive detection remains untested. Writing a
-  planted-secret case is a new test, not the repair of a broken call; it is the
-  outstanding work on this bullet.
+  **Positive detection now tested too, and it exposed a real wrapper defect
+  (2026-12-15, task.md item 10).** Test 6 gained a second fixture — a directory
+  holding a bare `export AWS_SECRET_ACCESS_KEY=<opaque literal>`, a plain match for
+  this repo's own `aws-credential-export` rule — and asserts `secret-scan.sh` exits
+  **exactly** 1 (0, 1 and 2 are three distinct verdicts here, so a script error can
+  no longer be mistaken for either answer) with that `RuleID` present in
+  `secrets.json`. Asserting the project's own rule ID, rather than merely "some
+  finding", is what proves `security/gitleaks.toml` was loaded at all; `useDefault
+  = true` means a bundled-rule hit would have proved nothing about this repo's
+  config.
+
+  Writing that case turned out not to be a test-only addition. It went red, and the
+  cause was production code: **`secret-scan.sh` was scanning git history, not the
+  filesystem.** It called `gitleaks detect --source "$SCAN_PATH"`, and in gitleaks
+  8.x `detect` is the git-history scanner unless `--no-git` is passed — nothing
+  passed it. `detect --help` on the pinned 8.30.1 says so outright: `--no-git`
+  means "treat git repo as a regular directory and scan those files". Without it,
+  `--source` is not a file-selection root; it only names a repository whose history
+  to walk. Observed, not inferred:
+
+  ```
+  Scanning: /tmp/<fixture>/dirty-repo
+  ✓ No secrets found!            # exit 0, over a file containing a plain match
+  ```
+
+  So `--path` silently did not mean what its `--help` says, and **every exit-0
+  "clean" verdict this wrapper had ever produced was a statement about zero scanned
+  input** rather than about the path the caller named — the clean-repo case above
+  included. That is the same "a check that cannot fail" defect class as the
+  `log_pass`-on-both-branches bug recorded higher in this bullet, one layer down.
+
+  This is also the `detect` vs `dir` divergence that had never been written down:
+  `.github/workflows/security-scan.yml` has always scanned with `gitleaks dir .`
+  (the filesystem scanner), so CI and this wrapper were running different scanners
+  against the same config, and only the wrapper's half was blind. Fixed by making
+  the wrapper scan the way CI already does — `gitleaks dir "$SCAN_PATH"`, the path
+  positional rather than `--source`. The CLI (`--path/--config/--output/--baseline/
+  --quiet/--json-only/--no-fail`) and the documented 0/1/2 exit contract are
+  unchanged, and `--config`/`--baseline-path`/`--report-*`/`--exit-code` are global
+  flags that `dir` accepts identically.
+
+  *Demonstrated, not asserted* — two mutations of the fixture, each confirming the
+  new check discriminates rather than passing by construction:
+
+  | Mutation | Result |
+  |---|---|
+  | Credential line blanked | exit 0, no findings → check goes red ("did not detect") |
+  | Same secret, path renamed to match `test.*` | exit 0, no findings → red |
+
+  The second is a positive control for the allowlist, and worth keeping in mind
+  before writing any future fixture: `[allowlist].paths` entries are **unanchored
+  regexes matched against the path gitleaks reports, which outside a repo is
+  absolute** (`File` came back as `/tmp/<fixture>/dirty-repo/leaked-creds.sh`). So
+  `test.*`, `example.*`, `mock.*`, `fixture.*`, `.*\.md$` and `.*\.txt$` will
+  swallow a planted secret anywhere in the path, which is why the dirty fixture's
+  directory and filename avoid all of those while the clean one is still free to be
+  called `test-repo`. The fix for a fixture that will not fire is to rename the
+  fixture — **never** to loosen the allowlist, which would weaken real detection.
 - `testing/verify-iso-contents.sh` — **latent, not active; the original "may print
   PASS having compared zero files" overstated it.** `CHECKED` is incremented and
   echoed but never compared against zero, so a future layout change that matched no
