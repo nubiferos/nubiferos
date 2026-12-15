@@ -46,7 +46,43 @@ of `testing/run-gate.sh`.
 
 ## Scope — gateable, and therefore the work a `code` run should do
 
-### 5. `testing/verify-installed-disk.py` — two known residual defects
+### 6. `testing/verify-installed-disk.py` — 6 of 9 selftest cases print no verdict at all
+
+Found by the `pr-reviewer` persona on run `20261214T161837-code-133c4b`, which
+returned BLOCK. Not yet fixed, and the last open finding from that review.
+
+`inspect()` returns 1 early at four places — no MBR signature, no GPT, no usable
+ESP, and a LUKS volume wearing the ESP type GUID — all of them *before* the LUKS
+scan and before the two-line verdict banner. So for those disks neither verdict
+line prints and the encryption question is never answered, against this script's
+own docstring ("the answer to each is reported separately — on its own line") and
+against the split that commit `390c1aa` exists to deliver.
+
+Measured by the reviewer:
+
+    bash testing/run-gate.sh 2>&1 | grep -cE "^BOOTABLE:|^NOT BOOTABLE" -> 6
+
+over 9 cases. Three disks produce no verdict line whatsoever.
+
+**Why the suite did not catch it, and the thing to fix first:** `_verdict()`
+compares only exit codes. A case can print nothing at all and still pass. So the
+failing test has to assert on the OUTPUT, not just the status — otherwise this
+fix is unverifiable in exactly the way the rest of this task is about.
+
+- Give every exit path a verdict banner, including the early returns. A disk
+  with no GPT is NOT BOOTABLE and its encryption is UNKNOWN — and "unknown" must
+  be printed as unknown, never as "not encrypted", because nothing scanned it.
+- Extend the selftest to capture stdout per case and assert the expected banner
+  lines are present. That assertion is what must go red before the fix.
+- Do not reach for a new exit code for "not bootable, encryption unknown": the
+  early returns are all NOT bootable, so exit 1 stays correct. This is about
+  what is REPORTED, not about the verdict.
+
+### 5. `testing/verify-installed-disk.py` — two residual defects — DONE (390c1aa, 121e893)
+
+Kept for context; both are fixed and the selftest now covers them with 9
+verdicts. The review of this work produced item 6 above, plus a critical in
+`.claude/settings.json` fixed in `eb93902`.
 
 Gated by `verify-installed-disk.py --selftest`, which `testing/run-gate.sh`
 runs: six verdicts over synthetic disk layouts, proven to go red when a verdict
