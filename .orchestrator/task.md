@@ -46,7 +46,34 @@ of `testing/run-gate.sh`.
 
 ## Scope — gateable, and therefore the work a `code` run should do
 
-### 7. The three amendments the `pr-reviewer` left open on item 6
+### 8. `testing/verify-iso-contents.sh` can print PASS having compared zero files
+
+This is KNOWN_ISSUES item 4's fourth bullet, promoted to Scope because it is now
+reachable: a released ISO (`NubiferOS-0.1.6-20260719-68638d8-amd64.iso`, build
+commit `68638d8`, which IS in this history) can be fetched into `output/`, so
+`nubifer run verify_iso` exercises this script for real instead of theoretically.
+
+`CHECKED` is incremented per compared file and echoed at the end, but never
+compared against zero. With `FAIL=0` the script prints PASS, so an ISO whose
+squashfs lacks every mapped path — a layout change, a renamed install prefix, a
+botched `MAP` — reports build fidelity confirmed while confirming nothing. That
+is the same defect class as the rest of this file, in the one check that is
+supposed to prove the ISO contains what the source says.
+
+- `CHECKED -eq 0` must FAIL (exit 1) with "compared zero files", not PASS.
+- An empty or unparseable `MAP` is a setup error (exit 2), not a comparison
+  result: nothing was asked for, so nothing was proven either way.
+- The demonstration has to be a real run against the fetched ISO, plus an
+  injected failure — blank the `MAP` in a copy, or point it at a path the
+  squashfs does not carry, and show PASS becomes FAIL for the right reason.
+
+**8b, found while landing item 7.** `testing/run-gate.sh`'s COULD NOT RUN message
+still tells the operator to install "mtools, qemu-img". The header of that same
+file now states, correctly, that the selftest needs mtools and **dosfstools** and
+explicitly does NOT need qemu-img. One file, two contradictory claims, and the
+one the operator actually sees is the wrong one.
+
+### 7. The three amendments the `pr-reviewer` left open on item 6 — DONE (145336b)
 
 From run `20261215T003946-code-438cf0`: security-reviewer APPROVE, pr-reviewer
 AMEND. None is critical; all three are the same family as everything else in this
