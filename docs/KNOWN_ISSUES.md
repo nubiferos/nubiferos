@@ -12,6 +12,58 @@ This document tracks known bugs, issues, and planned fixes for NubiferOS.
 
 ## Active Issues
 
+### 🟢 MEDIUM: Two Kiosk Scripts Have Zero Callers, and a Spec Task Says Otherwise
+**Status**: OPEN
+**Priority**: Medium
+**Discovered**: 2026-12-15
+
+**Not a security gap — checked first.** The kiosk hardening does ship. It is
+applied by `build/install-desktop-installer.sh`, which `build/build-iso.sh:192`
+actually invokes, and which performs the getty autologin
+(`--autologin installer`), the X11 `DontVTSwitch` lockdown, and the
+`.bash_profile` → `startx` → `.xinitrc` → Calamares chain. `build-iso.sh:207`
+says as much: "Lockdown is now handled by install-desktop-installer.sh".
+
+**What is wrong**, in order of how much it will cost somebody:
+
+**1. `.kiro/specs/installer-kiosk-mode/tasks.md` task 5.1 is ticked and is false.**
+It reads "Modify `build/build-iso.sh` to use kiosk mode scripts". `build-iso.sh`
+does not use them. Its only mention of one is a comment at line 190 — "Kiosk mode
+is applied AFTER via configure-kiosk-session.sh" — describing a plan that was
+superseded. A ticked box whose implementation is a comment is the same defect
+class as the rest of this document.
+
+**2. Both kiosk scripts have zero callers.**
+
+    build/install-kiosk-packages.sh
+    build/configure-kiosk-session.sh
+
+Confirmed: every reference to either is a comment or a log line, including
+`install-kiosk-packages.sh:286,288` which logs "Next step: Run
+configure-kiosk-session.sh" — advice nothing follows. Same shape as the seven
+uncalled `scripts/security/` wrappers in the entry above.
+
+**3. `configure-kiosk-session.sh` still contains the reboot-on-exit bombs that
+CLAUDE.md records as removed.** CLAUDE.md states "All reboot-on-exit bombs in the
+session files were removed." That is true of the path that ships. It is not true
+of this script, which generates a `.xinitrc` ending in
+
+    # When Calamares exits (for ANY reason), reboot the system
+    sudo systemctl reboot --force
+
+and a `.bash_logout` described as a "fallback reboot mechanism" that tries three
+escalating reboot methods. Harmless while the script is dead — and a live hazard
+the moment anyone acts on the `build-iso.sh:190` comment inviting them to wire it
+up. CLAUDE.md's "Do NOT re-add" list should name this script explicitly.
+
+**Why it is recorded rather than fixed**: deleting dead scripts is not gateable —
+no test goes red for their absence or their presence, so
+`bash testing/run-gate.sh` cannot see the change either way. The honest options
+are a human deleting them with the spec corrected in the same pass, or leaving
+them with this entry as the warning.
+
+---
+
 ### 🟡 HIGH: "Checks That Cannot Fail" Still Open, Mostly Outside the Gate's Reach
 **Status**: OPEN
 **Priority**: High
