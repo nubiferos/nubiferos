@@ -12,6 +12,117 @@ This document tracks known bugs, issues, and planned fixes for NubiferOS.
 
 ## Active Issues
 
+### 🟡 HIGH: Four "Checks That Cannot Fail" Remain Open, Outside the Gate's Reach
+**Status**: OPEN
+**Priority**: High
+**Discovered**: 2026-12-13 (audit), re-measured 2026-12-14
+
+**Why this entry exists**: the 2026-12-13/14 audit of this repo's verification
+surface found checks that reported success regardless of input. Most are now
+fixed. The four below are **not** fixed, and none of them is reachable by
+`bash testing/run-gate.sh` — a green gate says nothing about any of them. They
+are recorded here rather than left as a green tick, because an unfixed check
+that looks covered is the same defect the audit was about.
+
+The governing principle for any fix: **"could not determine" must never be
+reported as a verdict**, in either direction. A check that cannot fail is worse
+than no check; a check that reports a finding it did not make is worse still,
+because it spends attention on a defect that does not exist.
+
+**1. `testing/test-install-bootloader.sh` — assertion 3's reason-grep is too broad**
+
+Assertion 3 proves `grub-install --target=i386-pc` fails *because* the GPT
+layout has no BIOS boot partition, but matches the reason with
+`grep -qiE 'bios boot partition|embed|core\.img|no space'`. Only the first
+alternative is specific to the intended cause. `core.img version mismatch` is a
+realistic CI failure (the job installs `grub-efi-amd64-bin`, `grub-pc-bin` and
+`grub2-common` separately, which can skew); it affects only the i386-pc path, so
+assertion 2 still passes and the whole run goes green with assertion 3 asserting
+nothing. Fix: narrow to the BIOS-Boot-Partition message, and consider a positive
+control (add an ef02 partition, show `grub-install` succeeds, remove it, show it
+fails) — without one the assertion means "failed with a message mentioning one of
+several things", not "failed because of the missing partition".
+
+*Not gateable:* needs root, loop devices, `cryptsetup`, and both the `x86_64-efi`
+and `i386-pc` grub-install platforms; unprivileged it exits 2 as a setup error.
+*Verified by hand:* run it under `sudo` and record the output.
+
+**2. `testing/test-install-bootloader.sh` — the config-drift guard cannot detect "parsed nothing"**
+
+`read_opts` ends in `print("\n".join(out))`, which emits a single newline for an
+empty list. `mapfile -t` turns that into an array of one empty string, so
+`[ "${#EFI_OPTS[@]}" -gt 0 ]` passes having parsed nothing. If
+`grubInstallOptions` were renamed or removed, `grub-install ""` would run with no
+`--target`, default to the host platform, and plausibly still satisfy assertion 3
+— a gate testing nothing from the config it exists to check. Fix is one line
+(`if out:` before the print, or guard on `[ -n "${EFI_OPTS[0]}" ]`).
+
+*Not gateable:* same script, same root requirement; the root check at line 78 runs
+before the config parsing at line 120, so the parsing cannot be exercised on its
+own without changing the script. *Verified by hand:* under `sudo`, rename
+`grubInstallOptions` in a scratch copy of `bootloader.conf` and show the guard now
+fails.
+
+**3. `configs/security/security-monitor.sh` — a comment states the mechanism incorrectly**
+
+The fix is correct; the comment added alongside it is not. It claims a passing
+check leaves `$x` empty "so `[ -n "$x" ]` fails and the && list aborts just the
+same". That is false — bash exempts a failing *non-final* command in an `&&` list
+from `set -e`. Only the `((n++))`-returns-1-at-zero mechanism is real (see the
+resolved security-monitor entry below). The comment contradicts the commit message
+two paragraphs away, and a wrong explanation next to right code is how the next
+person reintroduces the bug.
+
+*Not gateable, by nature:* no test proves a comment accurate. Also note
+`configs/**` is a `publish-packages.yml` trigger path, so editing it ships a
+package to installed machines via the six-hourly updater — not a change to make
+casually. *Verified by hand:* by a reviewer reading it.
+
+**4. Six unverified high-severity findings — reproduce before acting**
+
+Each is a *report*, not a confirmed defect. Do not fix on the strength of the
+report; reproduce first.
+
+- The `tests/security/` property suites may be green while zero property
+  assertions execute, and `test_signing_properties.py:140` may turn a genuine
+  `sign-iso.sh` failure into a `pytest.skip`.
+- `test_vuln_properties.py` may assert its own mock helpers rather than
+  `vuln-scan.sh`, including a parametrized test whose body uses neither parameter.
+- `tests/security/test_pipeline_integration.sh:248-252` may call `log_pass` on
+  both branches of the secret-scan check, against a fixture with no planted
+  secret — so detection is never tested in either direction.
+- `testing/verify-iso-contents.sh` may print PASS having compared zero files
+  (`CHECKED` is incremented and echoed but never compared). It now at least *runs*
+  under `nubifer run verify_iso`, which does not make it correct: a zero-file
+  comparison still prints PASS. Fixing the count guard is the work.
+- `build-iso.yml` computes `VULN_CRITICAL`/`VULN_HIGH` and nothing reads them
+  (confirmed: those names appear on exactly two lines, both writes), and the step
+  is `continue-on-error` with `grype ... || true`.
+- Seven gating scripts in `scripts/security/` have zero callers (confirmed), so
+  `build-iso.yml` calls bare `syft`/`grype` with `|| true` instead of the wrappers
+  that would gate.
+
+*Not gateable:* this is reproduction work, not a change with a failing test in
+front of it. The property suites need pytest+hypothesis, which PEP 668 blocks on
+this host. *Verified by hand:* the workflow and caller findings are static facts
+confirmable by grep; the suite findings need the suites actually run.
+
+**Measurement correction (2026-12-14), recorded because the number was quoted
+widely**: the review that opened the verdict-banner defect reported
+`grep -cE "^BOOTABLE:|^NOT BOOTABLE"` over `testing/run-gate.sh` output as **6**
+across 9 selftest cases, i.e. "three disks produce no verdict line whatsoever".
+Re-measured at commit `6b9ed58`, it was **7 of 9**, and **two** disks printed
+nothing — the LUKS-carrying-the-ESP-GUID case and the unpartitioned-disk case.
+The reviewer's 6 was taken before `121e893` added the ninth case (so 6/8). The
+defect was real and is now fixed (all four early returns print both verdict
+lines; the selftest asserts exactly one of each per case, 11/11); only the count
+was stale. Noted so nobody re-derives a third silent case that never existed.
+
+**Related**: `.orchestrator/task.md` items 1-4, and the resolved Security Scan
+and security-monitor entries below.
+
+---
+
 ### 🟡 HIGH: Install Completion Is Still Unverified by CI
 **Status**: OPEN
 **Priority**: High

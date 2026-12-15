@@ -1,172 +1,221 @@
-# Plan — close the gateable "checks that cannot fail" (task.md item 5)
+# Plan — stage `plan` (pipeline `code`)
 
-Scope is **item 5 only**: the two residual defects in
-`testing/verify-installed-disk.py`. task.md is explicit that items 1–4 are "Out
-of the gate's reach" and "Nothing below is work for a `code` run" — they are
-recorded in `docs/KNOWN_ISSUES.md`, not fixed here. See **Will NOT do**.
+## Scope
 
-## Confirmed against the repo before planning
+`.orchestrator/task.md` **item 6 only**: `testing/verify-installed-disk.py`
+exits early from `inspect()` without printing either verdict line, so for those
+disks the encryption question is never answered. Items 1–4 are declared in
+task.md as out of the gate's reach and explicitly "not work for a `code` run";
+item 5 is DONE (and was the scope of the previous run's plan at this path).
+Items 1–4 appear below only under *Will NOT do* and in the one documentation
+change the Definition of Done requires.
 
-| Claim | Status |
-|---|---|
-| Gate is `bash testing/run-gate.sh` | CONFIRMED (`.orchestrator/project.yaml:34`) |
-| Gate runs component suites + `--selftest` | CONFIRMED (`run-gate.sh:70-110`) |
-| Selftest passes 6/6 today | CONFIRMED (ran it; 6 `✓`, `SELFTEST PASSED: 6/6`) |
-| FAT bits inferred from cluster count | CONFIRMED (`verify-installed-disk.py:158-159`) |
-| Verdict conflates boot + encryption | CONFIRMED (`:391-392` `bad()` → one `failures` list → `:407-411`) |
-| `partition.conf` declares a 512MB FAT32 ESP | CONFIRMED (comment line 21) |
-| Only automated caller is `--selftest` | CONFIRMED (grep: `run-gate.sh`, `component-tests.yml:135`; real-disk use is manual, per `docs/KNOWN_ISSUES.md:38`) |
-| `mformat`/`mmd`/`mcopy`/`qemu-img`/`mkfs.fat` present | CONFIRMED (`mkfs.fat` is at **`/usr/sbin/mkfs.fat`**) |
-| CI selftest step installs **only** `mtools` | CONFIRMED (`component-tests.yml:133-135`; `dosfstools` arrives at `:139`, a **later** step) |
+### Measurement correction — read this before implementing
 
-Why the defect is latent today: `mformat -F` on the 128 MiB selftest image
-yields enough clusters that the cluster-count guess lands on 32 by luck — the
-selftest prints `FAT32 ESP` correctly. The inference is still wrong; it just
-isn't exercised.
+task.md quotes the reviewer as measuring **6** verdict lines over 9 cases, and
+says "Three disks produce no verdict line whatsoever." Re-measured on this
+worktree at `6b9ed58`:
+
+```
+python3 testing/verify-installed-disk.py --selftest   -> exit 0
+grep -cE "^BOOTABLE:|^NOT BOOTABLE"                   -> 7
+grep -c -- "--- selftest:"                            -> 9
+grep -cE "^ENCRYPTED:|^NOT ENCRYPTED:"                -> 7
+```
+
+It is **7 of 9**, and **two** disks print nothing — not 6 and three. The two
+silent cases, identified by interleaving case headers with verdict lines:
+
+| Silent case | Early return | Site |
+|---|---|---|
+| `LUKS carrying the ESP type GUID is NOT bootable (the July 2026 shape)` | `fat is None` → no usable ESP | `verify-installed-disk.py:410-414` |
+| `an unpartitioned disk is NOT bootable` | no MBR 0x55AA signature | `verify-installed-disk.py:342-344` |
+
+The reviewer's 6 was most likely taken before `121e893` added the ninth case
+(6/8). The *defect* is real and unchanged; only the count was stale. The
+direction of the fix is unaffected, but the implementer must not expect three
+cases to go red from the existing set — **two** will.
+
+The other two early returns, `no usable GPT` (`:350-352`) and `no EFI System
+Partition` (`:376-378`), are **unreachable by any current selftest case**. Giving
+them a banner with no case that exercises it would be adding exactly the kind of
+check that cannot fail that this task exists to close, so this plan adds a
+fixture for each. Total after the change: **11 cases, 11 verdict pairs.**
 
 ## Files to touch
 
 | Path | Change |
 |---|---|
-| `testing/verify-installed-disk.py` | The whole of the work: BPB-driven FAT type; split boot verdict from encryption verdict; new exit code; prerequisite check; two new selftest cases + helper params; docstring exit-code block |
-| `.github/workflows/component-tests.yml` | Add `dosfstools` to the **selftest** step's apt install (line ~134) — only if the `mkfs.fat` route is taken; today that step installs `mtools` alone and would exit 2 |
-| `docs/KNOWN_ISSUES.md` | Record items 1–4 as still open with their evidence (definition of done); update the verifier blurb (~line 35-38) for the new boot-vs-encryption exit semantics |
+| `testing/verify-installed-disk.py` | The only code file. Stage `test`: make `_verdict()` capture stdout, assert one boot banner and one encryption banner per case, add two fixtures/cases for the unreachable early returns. Stage `implement`: print a verdict banner before all four early returns in `inspect()`, with encryption reported as UNKNOWN. |
+| `docs/KNOWN_ISSUES.md` | One new `### 🟡 HIGH` entry under `## Active Issues` recording task.md items 1–4 as still open, each with its evidence and how it is verified by hand, plus the 6→7 measurement correction above. Required by the Definition of Done ("anything left unfixed is recorded ... rather than left as a green tick"); there is no such entry today (checked every heading in the file). |
 
-Not touched: `testing/run-gate.sh` (its `SELFTEST PASSED: [1-9][0-9]*/[1-9][0-9]*`
-regex already matches `8/8`), `.orchestrator/project.yaml`.
+Nothing else. Both paths are outside `publish-packages.yml`'s trigger list
+(confirmed at `.github/workflows/publish-packages.yml:6-13`: `components/**`,
+`scripts/**`, `configs/**`, `brand/**`, `packaging/**`, two `build/` scripts —
+`testing/**` and `docs/**` are absent), so this change cannot republish a
+package to installed machines.
 
 ## Interfaces added or changed
 
-```python
-# Fat.__init__ — replace the cluster-count guess at lines 158-160.
-# FAT32 is a STRUCTURAL fact in the BPB, not a function of cluster count:
-# only FAT32 has BPB_FATSz16 == 0 and BPB_RootEntCnt == 0.
-is_fat32 = (fat_size_16 == 0 and root_entries == 0)
-if is_fat32:
-    self.bits = 32
-elif fat_size_16 == 0 or root_entries == 0:
-    # Contradictory BPB: refuse rather than guess. "Could not determine"
-    # must not be returned as a verdict.
-    raise ValueError("BPB contradicts itself about FAT width "
-                     f"(FATSz16={fat_size_16}, RootEntCnt={root_entries})")
-else:
-    self.bits = 12 if clusters < 4085 else 16   # correct for FAT12/16 only
-```
+In `testing/verify-installed-disk.py`:
 
 ```python
-# Verdict split. Replace the single module-level `failures` list.
-boot_failures: list[str]        # MBR/GPT/ESP/bootloader/LUKS2-root
-policy_failures: list[str]      # encryption policy only
+# --- new module-level banner prefixes, so the printer and the assertions
+#     cannot drift apart ---
+BOOT_BOOTABLE     = "BOOTABLE:"
+BOOT_NOT_BOOTABLE = "NOT BOOTABLE"          # existing line continues " — N problem(s)..."
+ENC_ENCRYPTED     = "ENCRYPTED:"
+ENC_UNENCRYPTED   = "NOT ENCRYPTED:"
+ENC_UNKNOWN       = "ENCRYPTION UNKNOWN:"   # new
 
-def bad(msg): ...               # unchanged: boot failure
-def unencrypted(msg): ...       # new: appends to policy_failures, prints ✗
+def print_verdict(boot_line: str, encryption_line: str) -> None
+    """The two-line banner inside its '=' rules. The ONLY place that prints it."""
 
-def inspect(fh, bootloader_id) -> int   # signature unchanged, codes widen
+def not_bootable_line() -> str
+    """f'NOT BOOTABLE — {len(boot_failures)} problem(s) on the boot path'"""
 
-# _build_esp_image gains a formatter selector
+def unknown_encryption_line() -> str
+    """ENC_UNKNOWN + ': the disk was unreadable before the LUKS scan ran, so
+       this is not a finding of "not encrypted" — nothing scanned it'"""
+
+# --- changed ---
+def inspect(fh, bootloader_id) -> int
+    # signature UNCHANGED; exit codes UNCHANGED (0/1/3). Each of the four
+    # `return 1` early paths is now preceded by
+    #   print_verdict(not_bootable_line(), unknown_encryption_line())
+
+def _verdict(path, bootloader_id="nubiferos") -> tuple[int, str]
+    # WAS -> int. Now returns (exit_code, captured_stdout). Captures via
+    # contextlib.redirect_stdout into io.StringIO, then re-prints the captured
+    # text so the human/CI log is unchanged.
+
+def _banner_lines(output: str, prefixes: tuple[str, ...]) -> list[str]
+    # new; every line of `output` whose lstrip() starts with any prefix.
+
 def _build_esp_image(path, with_bootloader, branded_only=False,
-                     fat32_small_clusters=False): ...
+                     fat32_small_clusters=False, bogus_root_ent_count=0) -> None
+    # UNCHANGED.
 
-# _make_disk must be able to build an HONEST unencrypted disk
 def _make_disk(path, esp_payload, root_is_luks1, luks_as_esp=False,
-               root_type_guid=LINUX_LUKS_GUID): ...
+               root_type_guid=LINUX_LUKS_GUID, include_esp=True) -> None
+    # new kwarg `include_esp`: when False, _write_gpt receives only the root
+    # entry, so NO partition carries the ESP type GUID — the honest shape of an
+    # install that produced no ESP. Needed to reach verify-installed-disk.py:376.
 ```
 
-Exit codes (`inspect` and the CLI), docstring line 32 updated to match:
+Selftest case tuples widen from `(label, path, expected_exit)` to:
 
-| Code | Meaning |
-|---|---|
-| 0 | bootable **and** encrypted |
-| 1 | NOT bootable |
-| 2 | setup error (unchanged) |
-| **3** | **bootable but NOT encrypted** — new; a true answer to each question |
-
-`2` is already "setup error", so `3` is the free code. `selftest()` itself still
-returns only 0/1/2, so `run-gate.sh`'s `case` needs no change.
-
-Verdict block prints **two lines, never one standing for both**:
-
-```
-BOOTABLE: ESP carries a bootloader
-ENCRYPTED: root is LUKS1 — GRUB can read it
-```
-```
-BOOTABLE: ESP carries a bootloader
-NOT ENCRYPTED: no LUKS container found (violates NubiferOS policy, but this
-               disk does boot)
+```python
+(label, path, expected_exit, expected_boot_prefix, expected_encryption_prefix)
 ```
 
-Classification decision, stated so it is not re-litigated silently:
-- **no LUKS at all → `policy_failures`.** An unencrypted disk boots fine;
-  calling it NOT BOOTABLE is the wrong answer to the question the tool's own
-  docstring says it answers.
-- **LUKS2 root → stays `boot_failures`.** GRUB cannot read LUKS2, so with
-  `/boot` inside it the disk genuinely does not boot. Not a policy nicety.
+The assertion per case, and the thing that must go red first:
+
+- exactly **one** line matching `(BOOT_BOOTABLE, BOOT_NOT_BOOTABLE)`, and it
+  starts with `expected_boot_prefix`
+- exactly **one** line matching `(ENC_ENCRYPTED, ENC_UNENCRYPTED, ENC_UNKNOWN)`,
+  and it starts with `expected_encryption_prefix`
+
+"Exactly one" is deliberate: `>= 1` would not catch a case printing nothing,
+which is the whole defect, and `>= 1` would not catch a refactor printing both
+banners twice. Note `ENC_UNKNOWN` does not begin with `ENC_ENCRYPTED` or
+`ENC_UNENCRYPTED`, so prefix matching stays unambiguous.
+
+**Hard constraint — do not reword the summary line.** `testing/run-gate.sh:97`
+greps `SELFTEST PASSED: [1-9][0-9]*/[1-9][0-9]* verdicts correct`. Keep that
+sentence exactly; a banner count may be added as an *extra* line, not instead of
+it. No other file in the repo greps the banner text (checked across `*.sh`,
+`*.py`, `*.yml`, `*.yaml`: zero consumers), so `ENCRYPTION UNKNOWN:` breaks no
+caller. The only other invocation of this script is
+`.github/workflows/component-tests.yml:142`, which reads the exit code only.
 
 ## Order of work
 
-1. **Add the two selftest cases first, against unmodified logic** — they must be
-   genuinely red at `verify_red`. Confirm each fails for the *right reason*
-   (read the output, don't just trust the exit code):
-   - `a FAT32 ESP with few clusters is BOOTABLE` → expect 0. Build the ESP with
-     `mkfs.fat -F 32 -s 8` (128 MiB / 4 KiB clusters ≈ 32768 < 65525), then the
-     usual `mmd`/`mcopy`. Pre-fix it misreads as FAT16, the root-dir walk finds
-     nothing, and the verdict is NOT BOOTABLE (1).
-   - `a bootable but unencrypted disk is BOOTABLE, not NOT BOOTABLE` → expect 3.
-     Needs `root_is_luks1=None` **and** `root_type_guid=LINUX_FS_GUID`; the
-     existing helper stamps `LINUX_LUKS_GUID` unconditionally, which would be a
-     dishonest fixture. Pre-fix this returns 1.
-2. **Fix `Fat.__init__`** (BPB inference). Case 1 goes green.
-3. **Split the verdict** (`boot_failures` / `policy_failures`, two verdict lines,
-   exit 3) and relabel the existing case 1 to assert both axes explicitly. Case 2
-   goes green.
-4. **Prerequisites and CI**, before claiming green. `selftest()` currently only
-   checks `shutil.which("mformat")` and returns 2. Extend it to also require the
-   FAT32 formatter, resolving it as
-   `shutil.which("mkfs.fat") or "/usr/sbin/mkfs.fat"` — it lives in `/usr/sbin`,
-   which is not on every non-root `PATH`. Absent ⇒ **return 2**, never skip the
-   case: a silently dropped case is this task's defect. Then add `dosfstools` to
-   the selftest step in `component-tests.yml`.
-   *Alternative worth one experiment:* if `mformat -F -c 8` demonstrably writes a
-   FAT32 BPB with < 65525 clusters, use it and skip both the new dependency and
-   the CI edit. task.md names `mkfs.fat -F32 -s 8`, so that is the default; a
-   hook here blocked me from probing `mformat -c 8`, so **verify, don't assume**.
-5. **Prove each touched check can fail**, per definition of done — mutate a
-   **copy**, confirm non-zero, restore:
-   - revert `bits` to the cluster-count guess → FAT32 case red;
-   - move "no LUKS" back into `boot_failures` → unencrypted case red (expected 3,
-     got 1);
-   - confirm the other six cases still discriminate (don't let a refactor quietly
-     neuter them).
-6. **`bash testing/run-gate.sh`** → expect `SELFTEST PASSED: 8/8` and `GATE: PASS`.
-7. **Document**: `docs/KNOWN_ISSUES.md` — items 1–4 with evidence, plus exit 3.
+1. **(stage `test`) Make the existing assertion able to fail, before adding any
+   case.** Change `_verdict()` to return `(rc, output)`, add `_banner_lines()`,
+   widen the 9 existing case tuples with their expected prefixes, and assert
+   exactly-one-of-each. Run `python3 testing/verify-installed-disk.py
+   --selftest`. It **must** go red on exactly the two cases named in the
+   correction above. Save that output as the red evidence. This is first because
+   `_verdict()` compares only exit codes today: until the assertion reads stdout,
+   the fix in step 3 is unverifiable in precisely the way this task is about.
+2. **(stage `test`) Add the two cases that reach the unexercised early returns**,
+   both expecting exit `1`, `BOOT_NOT_BOOTABLE`, `ENC_UNKNOWN`:
+   - *no GPT*: inline, like the existing `blank` case — truncate to
+     `TOTAL_SECTORS * SECTOR`, write `0x55AA` at offset 510 and nothing else, so
+     the MBR check passes and `parse_gpt` raises → `:350-352`.
+   - *no ESP*: `_make_disk(..., include_esp=False, root_is_luks1=True)` → a GPT
+     whose only entry is the LUKS root, so `esps` is empty → `:376-378`.
+
+   Red count is now 4 of 11. Both new cases go red for the *reported* reason, not
+   the exit code: exit 1 is already correct for them today.
+3. **(stage `implement`) Give every exit path a banner.** Extract the existing
+   tail-of-`inspect()` banner into `print_verdict()` so there is one printer, and
+   call it with `unknown_encryption_line()` immediately before each of the four
+   `return 1`s at `:343`, `:351`, `:377`, `:411`. The final banner keeps its
+   current content and ordering. Verdict semantics do not change.
+4. **Prove it green.** `bash testing/run-gate.sh` → `GATE: PASS`, with
+   `SELFTEST PASSED: 11/11 verdicts correct`, and
+   `grep -cE "^BOOTABLE:|^NOT BOOTABLE"` over the selftest output → `11`, and the
+   encryption-line grep (widened to include `^ENCRYPTION UNKNOWN:`) → `11`.
+5. **Mutation evidence, per the Definition of Done — injected into a copy of the
+   tree, confirmed non-zero, restored.** At minimum:
+   - delete one `print_verdict()` call from an early return → selftest red with
+     "no boot verdict line", not a silent pass;
+   - swap one early return's `unknown_encryption_line()` for the
+     `NOT ENCRYPTED:` wording → red, since UNKNOWN is what that case expects.
+     This is the specific wrong answer task.md forbids, so it must be shown to
+     fail.
+
+   Record the commands and exit codes; do not merely assert they were run.
+6. **Write the `docs/KNOWN_ISSUES.md` entry** for items 1–4 and the measurement
+   correction. Last, because it should describe what actually ended up unfixed.
 
 ## Will NOT do
 
-- **Items 1–4.** task.md: "Nothing below is work for a `code` run." No edits to
-  `testing/test-install-bootloader.sh` (assertion-3 grep, `read_opts` empty-array
-  guard), `configs/security/security-monitor.sh` (the wrong comment),
-  `tests/security/*`, `testing/verify-iso-contents.sh` (`CHECKED` guard),
-  `build-iso.yml` (`VULN_*`), or `scripts/security/` wrappers — even where the
-  fix is one line. They get recorded, not fixed.
-- **Widening the gate.** Considered and rejected in task.md and at the top of
-  `run-gate.sh`; adding `tests/security/*.sh` would add more checks that cannot
-  fail.
-- **`packaging/`** or anything triggering `publish-packages.yml` — pushing
-  `components/**`, `scripts/**`, `configs/**`, `packaging/**` ships `-build.<run>`
-  packages to installed machines via the six-hourly updater.
-- **Anything needing the GPG passphrase or org GitHub secrets** — unavailable here.
-- **Wiring `build/setup-calamares-minimal.sh` into any workflow** — a CI guard
-  (`component-tests.yml`, "No config-clobbering scaffolding in CI") enforces this.
-- **Weakening or deleting any of the six existing selftest cases**, or adding
-  `|| true` / an unguarded `tee` anywhere. The failing cases from step 1 get fixed
-  by changing the verifier, never by relaxing the assertion.
-- **Mounting, loop devices, or root** in the verifier — it is raw-byte, read-only
-  by design, which is why it can be a gate at all.
+- **Items 1 and 2 — `testing/test-install-bootloader.sh`.** Needs root, loop
+  devices, `cryptsetup` and both grub-install platforms; unprivileged it exits 2.
+  No change to it, because this run cannot execute it and so cannot show the
+  narrowed grep or the `if out:` guard failing for the right reason. Recorded in
+  `KNOWN_ISSUES.md` instead.
+- **Item 3 — the wrong comment in `configs/security/security-monitor.sh`.** No
+  test proves a comment accurate, and `configs/**` is a `publish-packages.yml`
+  trigger path. Recorded, not edited.
+- **Item 4 — the six unverified findings.** Reproduction work, and the property
+  suites need pytest+hypothesis that PEP 668 blocks here. Recorded with the
+  reproduction each needs, fixed by nobody on the strength of the report.
+- **Change any exit code, or add one.** task.md is explicit: the early returns
+  are all NOT bootable, so `1` stays correct. This is about what is reported.
+- **Hoist the LUKS scan above the early returns** so those disks get a real
+  encryption answer instead of UNKNOWN. Considered: it would make the
+  LUKS-as-ESP case report ENCRYPTED and would be a truer answer. Rejected — it
+  restructures `inspect()` well beyond what item 6 asks ("what is REPORTED, not
+  ... the verdict"), and UNKNOWN is the honest report for a scan that did not
+  run. A reader seeing the LUKS-as-ESP note above an UNKNOWN line is why
+  `unknown_encryption_line()` must say *why* it is unknown.
+- **Touch `testing/run-gate.sh`**, `.orchestrator/project.yaml`, or
+  `.orchestrator/task.md`. The gate is the project's to choose, and its
+  `SELFTEST PASSED: N/N verdicts correct` contract is a constraint on this work,
+  not a thing to relax.
+- **Wire `build/setup-calamares-minimal.sh` into anything**, add any `|| true`,
+  or add a `tee` without `pipefail`.
+- Anything in `packaging/`, anything needing the GPG passphrase or org-level
+  GitHub secrets, and any new pip dependency — the selftest must keep running on
+  `mtools` + `dosfstools` alone, both present on this host.
 
-## Note on CLAUDE.md
+## CLAUDE.md claims I could not confirm
 
-`CLAUDE.md` names `.kiro/specs/modern-cloud-auth/` twice (Project State, Current
-Focus) as the Phase 2 spec. **That directory does not exist**; `.kiro/specs/`
-contains only `custom-linux-distro`. Nothing in this plan depends on it. Every
-other path, command and convention CLAUDE.md names was confirmed present.
+- **`.kiro/specs/modern-cloud-auth/` does not exist in this worktree.** CLAUDE.md
+  names it twice (Project State, and "Current Focus ... Spec:"). `.kiro/specs/`
+  contains only `custom-linux-distro/` plus a `tasks.md`. Nothing in this plan
+  depends on it, but the pointer is dead as written.
+- Everything else CLAUDE.md names and this plan touches or cites was verified
+  present: `testing/run-gate.sh`, `testing/verify-installed-disk.py`,
+  `testing/test-install-bootloader.sh`, `testing/test-iso-boot.sh`,
+  `testing/launch-vm.sh`, `testing/verify-iso-contents.sh`, all four
+  `installer/calamares/` files in the Key Files table, 13 `scripts/calamares-*.sh`,
+  `scripts/grub-install-luks-wrapper.sh`, `build/build-iso.sh`,
+  `build/setup-calamares-minimal.sh` (present on disk, correctly not wired into
+  CI), `.github/workflows/build-iso.yml`, `docs/KNOWN_ISSUES.md`, `docs/fixes/`.
+- Neither `CLAUDE.md` nor `.orchestrator/task.md` carried a truncation warning;
+  both were read in full.

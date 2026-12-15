@@ -43,6 +43,8 @@ Exit codes:
 """
 
 import argparse
+import contextlib
+import io
 import os
 import shutil
 import struct
@@ -60,6 +62,17 @@ LINUX_LUKS_GUID = "CA7D7CCB-63ED-4C53-861C-1742536059CC"
 LINUX_FS_GUID = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
 
 LUKS_MAGIC = b"LUKS\xba\xbe"
+
+# Banner prefixes the selftest asserts against, so the printer and the
+# assertions cannot drift apart. ENC_UNKNOWN is not emitted by inspect() yet —
+# that is exactly the gap item 6 of task.md is about: four early `return 1`s
+# below print neither of these banners at all, so for those disks today the
+# encryption question is never answered, let alone answered UNKNOWN.
+BOOT_BOOTABLE = "BOOTABLE:"
+BOOT_NOT_BOOTABLE = "NOT BOOTABLE"          # existing line continues " — N problem(s)..."
+ENC_ENCRYPTED = "ENCRYPTED:"
+ENC_UNENCRYPTED = "NOT ENCRYPTED:"
+ENC_UNKNOWN = "ENCRYPTION UNKNOWN:"
 
 # Two questions, two answers. "Would this boot?" and "is it encrypted?" are
 # independent, and collapsing them into one list made the tool report a
@@ -93,6 +106,41 @@ def unencrypted(msg):
 
 def info(msg):
     print(f"  {msg}")
+
+
+def print_verdict(boot_line, encryption_line):
+    """The two-line verdict banner inside its '=' rules.
+
+    The ONLY place that prints it. Every exit path out of inspect() goes
+    through here, including the early returns — a disk this tool refuses to
+    read still gets both questions answered, because silence is not an answer.
+    Previously the four early `return 1`s in inspect() printed neither line, so
+    for those disks "is it encrypted?" was never answered at all.
+    """
+    print("\n" + "=" * 60)
+    print(boot_line)
+    print(encryption_line)
+    print("=" * 60)
+
+
+def not_bootable_line():
+    """The NOT BOOTABLE half of the banner, counting the problems found."""
+    return f"NOT BOOTABLE — {len(boot_failures)} problem(s) on the boot path"
+
+
+def unknown_encryption_line():
+    """The encryption half when the LUKS scan never ran.
+
+    Reporting NOT ENCRYPTED here would be the wrong answer, not a cautious one:
+    nothing looked for a LUKS container, so "no LUKS container found" is a
+    finding this code did not make. The line says WHY it is unknown, because a
+    reader who has just been told the ESP GUID sits on a LUKS volume needs to
+    know the UNKNOWN below it is about the scan, not about the disk.
+    """
+    return (f"{ENC_UNKNOWN} the disk was unreadable before the LUKS scan ran, "
+            "so this is\n"
+            '                    not a finding of "not encrypted" — nothing '
+            "scanned it")
 
 
 def read_at(fh, offset, length):
@@ -341,6 +389,7 @@ def inspect(fh, bootloader_id):
     mbr = read_at(fh, 0, SECTOR)
     if mbr[510:512] != b"\x55\xaa":
         bad("no MBR boot signature (0x55AA) — the disk was never partitioned")
+        print_verdict(not_bootable_line(), unknown_encryption_line())
         return 1
     bootstrap_empty = mbr[0:440] == b"\x00" * 440
 
@@ -349,6 +398,7 @@ def inspect(fh, bootloader_id):
         parts = parse_gpt(fh)
     except ValueError as exc:
         bad(f"no usable GPT: {exc}")
+        print_verdict(not_bootable_line(), unknown_encryption_line())
         return 1
 
     print(f"\n{len(parts)} partition(s):")
@@ -375,6 +425,7 @@ def inspect(fh, bootloader_id):
     # ---- the ESP must be a real FAT partition ------------------------------
     if not esps:
         bad("no EFI System Partition — UEFI firmware has nothing to boot")
+        print_verdict(not_bootable_line(), unknown_encryption_line())
         return 1
     if len(esps) > 1:
         notes.append(f"{len(esps)} partitions carry the ESP type GUID")
@@ -411,6 +462,7 @@ def inspect(fh, bootloader_id):
         bad("no usable EFI System Partition — every partition carrying the ESP "
             "type GUID failed to parse as FAT, so firmware will find no "
             "bootloader")
+        print_verdict(not_bootable_line(), unknown_encryption_line())
         return 1
 
     # ---- a bootloader must actually be on it -------------------------------
@@ -497,13 +549,9 @@ def inspect(fh, bootloader_id):
         encryption_line = (f"ENCRYPTED: root is {named} — GRUB cannot read "
                            "LUKS2, so /boot must be outside it")
 
-    print("\n" + "=" * 60)
-    if boot_failures:
-        print(f"NOT BOOTABLE — {len(boot_failures)} problem(s) on the boot path")
-    else:
-        print("BOOTABLE: ESP carries a bootloader")
-    print(encryption_line)
-    print("=" * 60)
+    boot_line = (not_bootable_line() if boot_failures
+                 else "BOOTABLE: ESP carries a bootloader")
+    print_verdict(boot_line, encryption_line)
     if boot_failures:
         return 1
     if policy_failures:
@@ -616,7 +664,7 @@ def _build_esp_image(path, with_bootloader, branded_only=False,
 
 
 def _make_disk(path, esp_payload, root_is_luks1, luks_as_esp=False,
-              root_type_guid=LINUX_LUKS_GUID):
+              root_type_guid=LINUX_LUKS_GUID, include_esp=True):
     """Build a synthetic disk.
 
     root_is_luks1=None writes NO LUKS header into the root partition at all —
@@ -624,6 +672,12 @@ def _make_disk(path, esp_payload, root_is_luks1, luks_as_esp=False,
     Pair it with root_type_guid=LINUX_FS_GUID so the GPT type agrees with the
     content: stamping LINUX_LUKS_GUID on a partition that holds no LUKS magic
     would itself be a dishonest fixture.
+
+    include_esp=False omits the ESP entry from the GPT entirely, so NO
+    partition carries the ESP type GUID — the honest shape of an install that
+    produced no ESP at all, as opposed to luks_as_esp (an ESP-GUID partition
+    that holds the wrong content). Needed to reach the `not esps` early return
+    in inspect(), which no other fixture here exercises.
     """
     with open(path, "wb") as fh:
         fh.truncate(TOTAL_SECTORS * SECTOR)
@@ -632,27 +686,48 @@ def _make_disk(path, esp_payload, root_is_luks1, luks_as_esp=False,
             # The July 2026 shape: the ESP type GUID stamped on a LUKS volume.
             fh.seek(ESP_LBA * SECTOR)
             fh.write(b"LUKS\xba\xbe" + struct.pack(">H", 1))
-        elif esp_payload:
+        elif esp_payload and include_esp:
             fh.seek(ESP_LBA * SECTOR)
             with open(esp_payload, "rb") as src:
                 fh.write(src.read())
         if root_is_luks1 is not None:
             fh.seek(ROOT_LBA * SECTOR)
             fh.write(b"LUKS\xba\xbe" + struct.pack(">H", 1 if root_is_luks1 else 2))
-        _write_gpt(fh, [
-            _gpt_entry(ESP_GUID, ESP_LBA, ESP_LBA + ESP_SECTORS - 1,
-                       "root" if luks_as_esp else "EFI system partition"),
-            _gpt_entry(root_type_guid, ROOT_LBA, ROOT_LBA + ROOT_SECTORS - 1, "root"),
-        ])
+        entries = []
+        if include_esp:
+            entries.append(_gpt_entry(
+                ESP_GUID, ESP_LBA, ESP_LBA + ESP_SECTORS - 1,
+                "root" if luks_as_esp else "EFI system partition"))
+        entries.append(_gpt_entry(root_type_guid, ROOT_LBA,
+                                  ROOT_LBA + ROOT_SECTORS - 1, "root"))
+        _write_gpt(fh, entries)
 
 
 def _verdict(path, bootloader_id="nubiferos"):
-    """Run inspect() on a disk, isolating the module-level result lists."""
+    """Run inspect() on a disk, isolating the module-level result lists.
+
+    Returns (exit_code, captured_stdout). The exit code alone cannot tell the
+    difference between "inspect() printed a verdict and it happened to be
+    NOT BOOTABLE" and "inspect() returned 1 via an early return that printed
+    no verdict banner at all" — both give the same int. Capturing stdout lets
+    callers assert on the banners directly. The captured text is re-printed
+    afterwards so the human/CI log is unchanged.
+    """
     del boot_failures[:]
     del policy_failures[:]
     del notes[:]
+    buf = io.StringIO()
     with open(path, "rb") as fh:
-        return inspect(fh, bootloader_id)
+        with contextlib.redirect_stdout(buf):
+            rc = inspect(fh, bootloader_id)
+    output = buf.getvalue()
+    print(output, end="")
+    return rc, output
+
+
+def _banner_lines(output, prefixes):
+    """Every line of `output` whose lstrip() starts with any of `prefixes`."""
+    return [line for line in output.splitlines() if line.lstrip().startswith(prefixes)]
 
 
 def selftest():
@@ -684,37 +759,57 @@ def selftest():
         _build_esp_image(good_esp, with_bootloader=True)
         _build_esp_image(bare_esp, with_bootloader=False)
 
+        # Each case tuple is (label, path, expected_exit, expected_boot_prefix,
+        # expected_encryption_prefix). The two prefixes are asserted against
+        # the ACTUAL banner lines inspect() prints, not just the exit code —
+        # see the comment on `cases` processing below for why the exit code
+        # alone is not enough.
         cases = []
 
         bootable = os.path.join(tmp, "bootable.img")
         _make_disk(bootable, good_esp, root_is_luks1=True)
         cases.append(("a complete UEFI install is BOOTABLE and ENCRYPTED",
-                      bootable, 0))
+                      bootable, 0, BOOT_BOOTABLE, ENC_ENCRYPTED))
 
         no_loader = os.path.join(tmp, "no-bootloader.img")
         _make_disk(no_loader, bare_esp, root_is_luks1=True)
-        cases.append(("a FAT ESP with no bootloader is NOT bootable", no_loader, 1))
+        cases.append(("a FAT ESP with no bootloader is NOT bootable", no_loader, 1,
+                      BOOT_NOT_BOOTABLE, ENC_ENCRYPTED))
 
+        # One of the two cases task.md's re-measurement found prints NO verdict
+        # banner at all today: inspect() hits `if fat is None: ... return 1`
+        # before either banner line is printed. Expected here is what the
+        # finished feature owes this case — a NOT BOOTABLE banner and an
+        # ENCRYPTION UNKNOWN banner (the LUKS scan never ran) — not what the
+        # script prints right now.
         luks_esp = os.path.join(tmp, "luks-as-esp.img")
         _make_disk(luks_esp, None, root_is_luks1=True, luks_as_esp=True)
         cases.append(("LUKS carrying the ESP type GUID is NOT bootable "
-                      "(the July 2026 shape)", luks_esp, 1))
+                      "(the July 2026 shape)", luks_esp, 1,
+                      BOOT_NOT_BOOTABLE, ENC_UNKNOWN))
 
         luks2 = os.path.join(tmp, "luks2-root.img")
         _make_disk(luks2, good_esp, root_is_luks1=False)
-        cases.append(("a LUKS2 root is NOT bootable by GRUB", luks2, 1))
+        cases.append(("a LUKS2 root is NOT bootable by GRUB", luks2, 1,
+                      BOOT_NOT_BOOTABLE, ENC_ENCRYPTED))
 
         branded_esp = os.path.join(tmp, "esp-branded.img")
         _build_esp_image(branded_esp, with_bootloader=True, branded_only=True)
         branded = os.path.join(tmp, "branded-only.img")
         _make_disk(branded, branded_esp, root_is_luks1=True)
         cases.append(("a loader only at EFI/<id>/grubx64.efi is BOOTABLE "
-                      "(9-char id, FAT short name NUBIFE~1)", branded, 0))
+                      "(9-char id, FAT short name NUBIFE~1)", branded, 0,
+                      BOOT_BOOTABLE, ENC_ENCRYPTED))
 
+        # The second of the two currently-silent cases: inspect() hits
+        # `if mbr[510:512] != b"\x55\xaa": ... return 1` before any banner is
+        # printed. Same expectation as the LUKS-as-ESP case above: NOT
+        # BOOTABLE plus ENCRYPTION UNKNOWN, not nothing.
         blank = os.path.join(tmp, "blank.img")
         with open(blank, "wb") as fh:
             fh.truncate(TOTAL_SECTORS * SECTOR)
-        cases.append(("an unpartitioned disk is NOT bootable", blank, 1))
+        cases.append(("an unpartitioned disk is NOT bootable", blank, 1,
+                      BOOT_NOT_BOOTABLE, ENC_UNKNOWN))
 
         # task.md item 5, defect 1: FAT32 is a structural fact in the BPB
         # (FATSz16==0 and RootEntCnt==0), not something to infer from cluster
@@ -729,7 +824,7 @@ def selftest():
         _make_disk(fat32_small, fat32_small_esp, root_is_luks1=True)
         cases.append(("a FAT32 ESP with few clusters is BOOTABLE "
                       "(cluster-count inference misreads it as FAT16)",
-                      fat32_small, 0))
+                      fat32_small, 0, BOOT_BOOTABLE, ENC_ENCRYPTED))
 
         # task.md item 5, defect 2: boot and encryption are two different
         # questions. A disk with a real bootloader but no LUKS container at
@@ -744,7 +839,8 @@ def selftest():
         _make_disk(unencrypted_img, good_esp, root_is_luks1=None,
                   root_type_guid=LINUX_FS_GUID)
         cases.append(("a bootable but unencrypted disk is BOOTABLE, "
-                      "not NOT BOOTABLE", unencrypted_img, 3))
+                      "not NOT BOOTABLE", unencrypted_img, 3,
+                      BOOT_BOOTABLE, ENC_UNENCRYPTED))
 
         # A structural FAT32 whose BPB_RootEntCnt is non-zero. Out of spec, but
         # firmware reads it, and so did the original cluster-count code. Two
@@ -760,12 +856,57 @@ def selftest():
         _make_disk(bogus_rec, bogus_rec_esp, root_is_luks1=True)
         cases.append(("a FAT32 ESP with a non-zero RootEntCnt is BOOTABLE "
                       "(FAT32 has no fixed root region; firmware ignores it)",
-                      bogus_rec, 0))
+                      bogus_rec, 0, BOOT_BOOTABLE, ENC_ENCRYPTED))
 
-        for label, path, expected in cases:
+        # task.md item 6, case A: a disk with a valid MBR signature but no GPT
+        # header at all. parse_gpt() raises ValueError and inspect() hits
+        # `return 1` at the "no usable GPT" early return — reachable by no
+        # other case here, and today it prints no verdict banner either.
+        no_gpt = os.path.join(tmp, "no-gpt.img")
+        with open(no_gpt, "wb") as fh:
+            fh.truncate(TOTAL_SECTORS * SECTOR)
+            fh.seek(510)
+            fh.write(b"\x55\xaa")
+        cases.append(("an MBR signature with no GPT header is NOT bootable",
+                      no_gpt, 1, BOOT_NOT_BOOTABLE, ENC_UNKNOWN))
+
+        # task.md item 6, case B: a GPT whose only partition is the LUKS root —
+        # no partition anywhere carries the ESP type GUID. `esps` comes back
+        # empty and inspect() hits the "no EFI System Partition" early return,
+        # the fourth and last early-return site, reachable by no other case.
+        no_esp = os.path.join(tmp, "no-esp.img")
+        _make_disk(no_esp, None, root_is_luks1=True, include_esp=False)
+        cases.append(("a GPT with no ESP-type partition is NOT bootable",
+                      no_esp, 1, BOOT_NOT_BOOTABLE, ENC_UNKNOWN))
+
+        for label, path, expected_exit, expected_boot_prefix, expected_enc_prefix in cases:
             print(f"\n--- selftest: {label} ---")
-            actual = _verdict(path)
-            results.append((label, expected, actual))
+            actual_exit, output = _verdict(path)
+            problems = []
+            if actual_exit != expected_exit:
+                problems.append(f"expected exit {expected_exit}, got {actual_exit}")
+
+            boot_lines = _banner_lines(output, (BOOT_BOOTABLE, BOOT_NOT_BOOTABLE))
+            if len(boot_lines) != 1:
+                problems.append(
+                    f"expected exactly one boot verdict line, found "
+                    f"{len(boot_lines)}: {boot_lines!r}")
+            elif not boot_lines[0].startswith(expected_boot_prefix):
+                problems.append(
+                    f"expected boot verdict to start with {expected_boot_prefix!r}, "
+                    f"got {boot_lines[0]!r}")
+
+            enc_lines = _banner_lines(output, (ENC_ENCRYPTED, ENC_UNENCRYPTED, ENC_UNKNOWN))
+            if len(enc_lines) != 1:
+                problems.append(
+                    f"expected exactly one encryption verdict line, found "
+                    f"{len(enc_lines)}: {enc_lines!r}")
+            elif not enc_lines[0].startswith(expected_enc_prefix):
+                problems.append(
+                    f"expected encryption verdict to start with "
+                    f"{expected_enc_prefix!r}, got {enc_lines[0]!r}")
+
+            results.append((label, problems))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -773,11 +914,11 @@ def selftest():
     print("Self-test summary")
     print("=" * 60)
     failed = 0
-    for label, expected, actual in results:
-        if expected == actual:
+    for label, problems in results:
+        if not problems:
             print(f"✓ {label}")
         else:
-            print(f"✗ {label} (expected exit {expected}, got {actual})")
+            print(f"✗ {label} ({'; '.join(problems)})")
             failed += 1
     print("=" * 60)
     if failed:
