@@ -46,6 +46,42 @@ of `testing/run-gate.sh`.
 
 ## Scope — gateable, and therefore the work a `code` run should do
 
+### 10. Secret detection is still only tested in the direction that proves nothing
+
+Item 9's run fixed three real things in `tests/security/test_pipeline_integration.sh`
+Test 6 — the positional-argument call, the `log_pass`-on-both-branches, and an
+assertion on a report filename the script never writes. It left the half that
+matters.
+
+The block's own comment says:
+
+    # Create test files with and without secrets
+
+and then creates exactly one file, `clean.py`, containing `normal code here`.
+So the only thing asserted is that `secret-scan.sh` exits 0 on a repo with no
+secrets in it. **Nothing anywhere proves gitleaks detects a secret.** Delete the
+detection logic entirely, or point the scanner at an empty allowlist, and this
+check stays green.
+
+A scanner only tested on clean input is the original audit's finding restated:
+it cannot fail for the reason it exists.
+
+- Add a second fixture: a repo containing a credential that matches a rule in
+  `security/gitleaks.toml` (read that file; do not invent a pattern and hope).
+- Assert `secret-scan.sh` exits **1** on it — the script documents 0 = none,
+  1 = found, 2 = error — and that the finding appears in `secrets.json`.
+- Keep the clean-repo case. Both directions, or the pair proves nothing.
+- Fix the comment, which currently promises the fixture that does not exist.
+
+Now gateable, where it was not before: gitleaks is installed, and
+`tests/security/test_pipeline_integration.sh` is part of `test_command` as of
+c6322d6, so `verify_red` can see this.
+
+**Watch for the obvious wrong fix.** Planting a credential that `gitleaks.toml`
+does not match would make the test fail, then "pass" once someone loosened the
+assertion. The fixture must match a real rule, and the demonstration is that
+removing the planted secret turns the new assertion red.
+
 ### 9. Two checks call their scripts with an interface those scripts do not have
 
 Found 2026-12-15, the first time these have ever executed. They fail.
