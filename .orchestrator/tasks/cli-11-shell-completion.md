@@ -37,10 +37,34 @@ Typer ships completion support; it has to be enabled and exposed.
   that ignores its own parameters — that defect is on record in this repo
   (`test_vuln_properties.py`) and must not be reintroduced.
 
+## How to run the tests here — use this exact command
+
+    bash testing/run-gate.sh
+
+That is the gate, and it already runs this component's suite as of `43bbbcf`.
+**Use it instead of invoking pytest yourself.** A previous run of this task lost
+its whole turn budget because the planner reached for
+
+    cd components/nubifer-cli && PYTHONPATH=src python3 -m pytest -q
+    PYTHONPATH=.../src python3 -c "..."
+
+and both were refused: permission rules match a command by its leading token, so
+a `cd ... &&` chain and a `PYTHONPATH=...` prefix match no rule even though
+`python3` itself is granted. The gate script is granted as a whole and does the
+same work.
+
+There is no granted way to run the suite alone. `bash -c '...'` was considered
+and deliberately NOT granted: an exact-string rule containing `bash -c` is still
+a shell escape hatch, and the permission classifier refused it on exactly that
+basis. Run the whole gate; it is a few seconds longer and it is the thing the
+pipeline actually judges you by.
+
+Write scratch files with `mktemp`, inside the worktree. Writes to `/tmp` paths of
+your own invention are refused, and that also cost a previous run.
+
 ## Definition of done
 
-- `bash testing/run-gate.sh` passes. It runs this suite as of `43bbbcf`
-  (`cd components/nubifer-cli && PYTHONPATH=src python3 -m pytest -q`).
+- `bash testing/run-gate.sh` passes.
 - The new test is shown to FAIL before the implementation and pass after —
   that is what `verify_red` and `verify_green` assert, so do not write the
   implementation first.
