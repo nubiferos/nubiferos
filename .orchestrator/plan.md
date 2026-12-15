@@ -1,323 +1,292 @@
-# Plan — stage `plan` (pipeline `code`) — item 9, plus 8b
+# Plan — task.md item 10: secret detection is only tested where it proves nothing
 
-**This file replaces the item-7 plan that was here.** That one is stale: `task.md` now marks
-item 7 `DONE (145336b)`, which `git log` confirms, and `.orchestrator/tests-written.md` likewise
-still describes item 7's test stage. Nothing below inherits from either.
+Stage `plan` of pipeline `code`, run `20261215T033250-code-63c8eb`.
+Gate: `bash testing/run-gate.sh` (from `.orchestrator/project.yaml: test_command`).
 
-## Scope
+## State of the task file, measured in this worktree before planning
 
-`.orchestrator/task.md` **"Scope — gateable, and therefore the work a `code` run should do"**:
+`.orchestrator/task.md` lists three things under **Scope**: items 10, 9 and 8b.
+Two of the three are already in this history, so the plan below is **item 10
+only**. Verified, not assumed:
 
-- **Item 9** — `tests/security/test_pipeline_integration.sh` invokes `generate-sbom.sh` and
-  `vuln-scan.sh` positionally; neither script accepts positional arguments.
-- **Item 8b** — the one fragment of item 8 still in scope: `testing/run-gate.sh`'s COULD NOT RUN
-  message names dependencies that contradict the header of its own file.
+| Item | Claim | Measured here |
+|---|---|---|
+| 9 | both wrappers called positionally | **DONE** in `8f7bc56`. `tests/security/test_pipeline_integration.sh:139-143` uses `--chroot/--output/--version/--quiet`; `:199-202` uses `--sbom/--output/--quiet`; `:301-304` uses `--path/--output/--quiet`. Suite reports `Passed: 23  Failed: 0  Skipped: 0`. |
+| 8b | gate's COULD NOT RUN names "mtools, qemu-img" | **DONE** in `8f7bc56`. `testing/run-gate.sh:110-121` no longer lists prerequisites; the only remaining `qemu-img` mentions (`:53`, `:117`) both say the selftest does *not* need it. |
+| 7a/b/c | pr-reviewer AMEND findings | **DONE** in `145336b`. Per-site reasons exist (`ENC_UNKNOWN_WHY_NO_MBR/NO_GPT/NO_ESP/BAD_ESP` at `:424`, `:434`, `:462`, `:500`), the selftest asserts reason text (`:808-819`), and the hand-maintained verdict count is gone from `run-gate.sh`. |
+| 10 | detection never tested | **OPEN.** `tests/security/test_pipeline_integration.sh:285-315` creates exactly one fixture, `clean.py`. This is the work. |
 
-Everything else in `task.md` is settled there: items 5, 6, 7 are DONE; item 8's real work moved
-to `verify_iso --in-place` because an ISO can never exist in a `code` worktree (`output/` is
-gitignored); items 1–4 are under "Out of the gate's reach — tracked here, verified by hand" and
-are "not work for a `code` run". One carve-out, argued in step 4 below.
+Baseline run of the gate in this worktree, before any change: `GATE: PASS`
+(component suites PASS, disk selftest PASS, security pipeline integration PASS).
 
-Neither `.orchestrator/task.md` nor `CLAUDE.md` carried a truncation warning; both were read in full.
+`.reviews/pr-reviewer.md` is still `status: open` with verdict AMEND, but every
+finding in it is item 7 and every one is fixed in the tree as shown above. It is
+a stale status file, not open work. Do not re-fix item 7.
 
----
+## The unresolved fact this plan is built around — READ THIS FIRST
 
-## Measured on this worktree before planning (not taken on trust)
+**I could not determine whether `secret-scan.sh` can detect anything in a plain
+directory, and the plan must not pretend otherwise.** The evidence pulls both
+ways and resolving it is step 1 of the work, not a guess to be baked in:
 
-At `dd9c482`, so the implement stage need not re-derive any of it:
+- `scripts/security/secret-scan.sh:192-196` runs `gitleaks detect --source "$SCAN_PATH"`.
+  `detect` is gitleaks' **git-history** mode.
+- `.github/workflows/security-scan.yml:85-90` — the production invocation —
+  uses `gitleaks dir .`, the **directory** mode, with `GITLEAKS_VERSION: 8.30.1`
+  pinned at `:58`. `dir` does not exist in 8.18.4, which is the version
+  `secret-scan.sh:41` pins for its own installer. So CI and the wrapper are on
+  different gitleaks eras and different subcommands.
+- Test 6's fixture is `mktemp -d`, which is **not** a git repository. If `detect`
+  is running in git mode against it, gitleaks errors; `secret-scan.sh:191-196`
+  assigns `exit_code=$?` and then **never reads `exit_code` again**, so a
+  scanner that failed outright is indistinguishable from one that found nothing.
+- Yet the suite passes today *and* asserts `secrets.json` exists (`:305`), which
+  means a report file was written. Either the scan genuinely ran, or gitleaks
+  wrote an empty report on the way out.
 
-1. **The red is real and already present.** `bash tests/security/test_pipeline_integration.sh`
-   → `Passed: 21  Failed: 2`, exit 1 — exactly the figure item 9 quotes. The suite entered the
-   gate at `c6322d6`, and `python3 testing/verify-installed-disk.py --selftest` →
-   `SELFTEST PASSED: 11/11`, so **these two failures are the gate's only red**. `verify_red`
-   already has something genuine to go red on; no new test is needed to manufacture failure. The
-   implement stage's job is to make it green *for the right reason*.
+I could not run `gitleaks version` or create a scratch fixture from this stage —
+both were refused by the environment's permission gate, so there is no
+measurement to report and I am not substituting an inference for one.
 
-2. **The declared interfaces**, read from source:
-   - `generate-sbom.sh:32-70` — `--chroot PATH`, `--iso PATH`, `--output DIR`, `--version VER`,
-     `--quiet`. A positional arg hits `*)` → `echo "Unknown option: $1"; exit 1`.
-   - `vuln-scan.sh:42-90` — `--sbom PATH`, `--dir PATH`, `--threshold LVL`, `--allowlist PATH`,
-     `--output DIR`, `--quiet`, `--json-only`. Positional → `exit 2`.
-   - `secret-scan.sh:43-60` — `--path PATH`, `--config PATH`, `--output DIR`, `--baseline PATH`,
-     `--quiet`, `--json-only`, `--fail-on-leak`.
-
-3. **The filenames the test asserts are also wrong** — item 9 requires these be checked "against
-   what the scripts actually write, not against the names the test currently guesses":
-   - `generate-sbom.sh --chroot D --output O --version V` → `O/nubiferos-<V>.sbom.json`
-     (CycloneDX) and `O/nubiferos-<V>.sbom.spdx.json` (SPDX). Prefix is
-     `nubiferos-$(get_nubiferos_version)` (`:329`), used at `:193`/`:203`. **Not**
-     `sbom-cyclonedx.json`, asserted at test line 127. Without `--version` the prefix comes from
-     `brand/brand.conf:12` (`BRAND_VERSION="0.1.7"`), so the filename would drift every release
-     cycle — pass `--version` and assert a fixed name.
-   - `vuln-scan.sh --sbom S --output O` → prefix is `basename S .sbom.json` (`:306`), giving
-     `O/<prefix>.vulns.json` (`:310`) and `O/<prefix>.vulns.txt` (`:311`).
-     `O/<prefix>.vulns.raw.json` (`:309`) is created and then **deleted** at `:380` — do not
-     assert on it. **Not** `vuln-report.json`, asserted at test line 163. Note the suffix-strip
-     only fires for a `*.sbom.json` name; today's fixture `test-sbom.json` would yield
-     `test-sbom.json.vulns.json`.
-   - `secret-scan.sh --path P --output O` → `O/secrets.json`, `O/secrets.sarif` (`:179-180`).
-     The test passes a *file* path where the script wants a *directory*.
-
-4. **A third positional call site in the same file, reproduced today.** Test 6 (lines 243-255)
-   calls `secret-scan.sh` positionally too:
-
-   ```
-   --- Test 6: Secret Scanning ---
-   Unknown option: /tmp/tmp.rasd2tNXDo/test-repo
-   ✓ PASS: Secret scanning completes (may have findings)
-   ```
-
-   The script rejected its arguments outright and the suite reported PASS, because `log_pass` is
-   called on **both** branches. This is `task.md` item 4's third bullet, which says it "**may**"
-   do this and that "each must be reproduced before anything is changed — do not fix on the
-   strength of the report." It is now reproduced, so that precondition is met. Step 4 bounds how
-   far this goes.
-
-5. **`grype` is installed but its database is absent — this is the trap that will bite.**
-   `grype db status` → exit 1, `database does not exist`, `Status: invalid`. So
-   `command -v grype` is true, Test 4 enters the block, and `vuln-scan.sh:338`
-   (`grype "$target" -o json`) either stalls on a large network download or fails →
-   `log_error "grype scan failed"; exit 2` → the fallback finds no output →
-   `log_fail "Vulnerability scan script failed"`.
-
-   **Fixing only the flags therefore leaves Test 4 red for a reason that is not a defect.** That
-   is the exact shape `task.md` forbids: "a check that reports a finding when it did not run is
-   worse still, because it spends attention on a defect that does not exist." The guard must
-   cover the database, not just the binary.
-
-6. **Tool inventory here:** `syft`, `grype`, `gitleaks` in `/usr/local/bin`; `jq`, `shellcheck`,
-   `mcopy`, `mkfs.fat` present; **`yq` absent**, so `vuln-scan.sh:153-159` takes its grep
-   fallback for the allowlist — harmless, noted so it is not mistaken for a bug. `jq` is a hard
-   dependency of both wrappers (`generate-sbom.sh:314-318`, `vuln-scan.sh:401-404`, both exit on
-   absence) and is in neither guard today.
-
-7. **`scripts/**` is a `publish-packages.yml` trigger path** (that workflow, lines 6-9), so
-   editing `scripts/security/*.sh` republishes every package at `${BASE_VERSION}-build.${run_number}`
-   and ships it to installed machines via the six-hourly updater — the accident its own comment
-   records happening twice on 2026-12-13. `task.md`'s "Out of scope" names this. The callee is
-   correct and the caller is wrong, so caller-only is both the right fix and the publish-safe
-   one. `tests/security/**`, `testing/**` and `docs/**` are not trigger paths; all three files
-   below are safe.
-
----
+**Which branch is true decides the shape of the fix, so determine it before
+writing anything** (see Order of work, step 1). Whichever it is, the resolution
+is *never* to loosen the new assertion.
 
 ## Files to touch
 
 | Path | Change |
 |---|---|
-| `tests/security/test_pipeline_integration.sh` | Tests 3, 4, 6: replace positional invocations with each script's declared flags; re-point the post-call assertions at the filenames the scripts actually write; widen the prerequisite guards to what each script genuinely needs (`jq`, and a *usable* grype DB) so an unusable environment SKIPs rather than FAILs; make Test 6's failure branch a real `log_fail`. |
-| `testing/run-gate.sh` | Item 8b: line 112's COULD NOT RUN message says "(mtools, qemu-img)", while lines 51-55 of the same file say the selftest needs mtools and **dosfstools** and explicitly does **not** need qemu-img. Fix the message — it is the one the operator actually sees. Comment/string only; no control flow changes. |
-| `docs/KNOWN_ISSUES.md` | Correct the two findings `task.md` says are now resolved or overstated, and stop hand-maintaining the counts in two headings. Detail in step 6. |
+| `tests/security/test_pipeline_integration.sh` | Test 6 (`:280-315`) only. Fix the comment at `:286` that promises a fixture that does not exist. Keep the clean-repo case exactly as it is. Add a second fixture containing a credential matching a real `security/gitleaks.toml` rule, assert `secret-scan.sh` exits **1** on it and that the finding is in `secrets.json`. |
+| `docs/KNOWN_ISSUES.md` | Rewrite the "**Still open, deliberately out of that fix's scope**" paragraph at `:123-126` to record item 10 as closed, with the observed evidence (exit code, `RuleID`, and the mutation result). If any part could not be done, record *that* there instead — a green tick that means nothing is what this task exists to remove. |
+| `scripts/security/secret-scan.sh` | **CONDITIONAL — only if step 1 shows the wrapper cannot detect in a plain directory.** See the decision tree below. This path carries a publishing hazard, stated under *Constraints*. |
 
-No new files. Nothing under `scripts/`, `components/`, `configs/`, `brand/`, `packaging/`,
-`.github/workflows/`, or `installer/calamares/`.
-
----
+Nothing else. In particular **not** `testing/run-gate.sh` (it already runs this
+suite, as of `c6322d6`), not `security/gitleaks.toml`, and not
+`.orchestrator/project.yaml`.
 
 ## Interfaces added or changed
 
-No production interface changes. The wrappers' CLIs stay byte-identical. What changes is how the
-test calls them:
+No new public interface. The contracts in play, as the scripts actually declare
+them (`scripts/security/secret-scan.sh:5-17`):
 
-```sh
-# Test 3 — tests/security/test_pipeline_integration.sh:126
-- "${SECURITY_SCRIPTS}/generate-sbom.sh" "${TEMP_DIR}/mock-system" "${TEMP_DIR}/sbom"
-+ "${SECURITY_SCRIPTS}/generate-sbom.sh" --chroot  "${TEMP_DIR}/mock-system" \
-+                                        --output  "${TEMP_DIR}/sbom" \
-+                                        --version "test" --quiet
-# assertion :127
-- [ -f "${TEMP_DIR}/sbom/sbom-cyclonedx.json" ]
-+ [ -f "${TEMP_DIR}/sbom/nubiferos-test.sbom.json" ]
-
-# Test 4 — call at :162, fixture name at :147
-- "${SECURITY_SCRIPTS}/vuln-scan.sh" "${TEMP_DIR}/test-sbom.json" "${TEMP_DIR}/vuln-report"
-+ "${SECURITY_SCRIPTS}/vuln-scan.sh" --sbom   "${TEMP_DIR}/test.sbom.json" \
-+                                    --output "${TEMP_DIR}/vuln-report" --quiet
-# assertions :163 and :170
-- [ -f "${TEMP_DIR}/vuln-report/vuln-report.json" ]
-+ [ -f "${TEMP_DIR}/vuln-report/test.vulns.json" ]
-
-# Test 6 — :248
-- "${SECURITY_SCRIPTS}/secret-scan.sh" "${TEMP_DIR}/test-repo" "${TEMP_DIR}/secret-report.json"
-+ "${SECURITY_SCRIPTS}/secret-scan.sh" --path   "${TEMP_DIR}/test-repo" \
-+                                      --output "${TEMP_DIR}/secret-output" --quiet
+```
+secret-scan.sh --path PATH --output DIR [--config PATH] [--baseline PATH]
+               [--quiet] [--json-only] [--no-fail]
+  exit 0 = no secrets found
+  exit 1 = secrets found
+  exit 2 = script error
+writes: <DIR>/secrets.json, <DIR>/secrets.sarif
 ```
 
-Guard shape — the one judgement call here, stated plainly so a reviewer can reject it:
+New test fixture, inside the existing `TEMP_DIR` (no new top-level paths):
 
-```sh
-# Test 3 guard (:125)
-if command -v syft >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then …
-else log_skip "SBOM generation (syft or jq not installed)"; fi
-
-# Test 4 guard (:145) — binary AND database
-if command -v grype >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 \
-   && grype db status >/dev/null 2>&1; then …
-else log_skip "Vulnerability scanning (grype, jq, or grype vulnerability DB unavailable)"; fi
+```
+${TEMP_DIR}/scan-dirty/deploy.sh      # planted credential, one line
+${TEMP_DIR}/secret-output-dirty/      # --output for the dirty run; must NOT
+                                      # share a directory with the clean run,
+                                      # or the second scan overwrites the first
+                                      # report and the clean assertion becomes
+                                      # an assertion about the dirty scan
 ```
 
-This narrows nothing. `task.md`: "Do NOT make the guards unconditional. Absent scanners must
-still skip — that policy is right." A `grype` whose DB does not exist **is** an absent scanner
-for this test's purpose, as is a wrapper whose hard `jq` dependency is missing. The skip message
-must name *which* prerequisite is missing so it can never be read as a pass. No `|| true`
-anywhere. The existing `2>/dev/null` on the three script invocations should be **dropped** — it
-hides the very `Unknown option:` line that exposed this bug.
+Planted line, and why this exact one:
 
----
+```sh
+export AWS_SECRET_ACCESS_KEY=<40 chars of invented base64-ish text>
+```
+
+It matches rule `aws-credential-export` at `security/gitleaks.toml:22-27`,
+regex `export\s+(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN)\s*=`,
+keywords `["export", "AWS"]` — both keywords appear on the line. This is a rule
+**this repo wrote**, so a finding proves `--config security/gitleaks.toml` was
+actually loaded, which a hit on a gitleaks default rule would not.
+
+If an additional, non-conditional assertion is wanted, assert the `RuleID`:
+
+```sh
+jq -e 'any(.[]; .RuleID == "aws-credential-export")' "${TEMP_DIR}/secret-output-dirty/secrets.json"
+```
+
+### Four allowlist traps in `security/gitleaks.toml:57-75` that will silently eat the fixture
+
+These are the mechanism by which "planted a secret, got no finding, loosened the
+assertion" happens. `[allowlist].paths` entries are **unanchored** regexes, so
+they match a substring of the path anywhere:
+
+1. `'''test.*'''` — matches any path **containing** `test`. The existing clean
+   fixture lives in `${TEMP_DIR}/test-repo/`. **Do not put the dirty fixture
+   under `test-repo/` or any directory with `test` in its name**, and do not
+   name the file `test*.sh`. If gitleaks reports paths including the source
+   prefix, everything under `test-repo` is allowlisted and detection can never
+   fire. Verify empirically by reading `.File` out of `secrets.json`.
+2. `'''mock.*'''`, `'''example.*'''`, `'''fixture.*'''` — same shape. A directory
+   called `secret-fixtures/` matches `fixture.*`. Avoid all four words.
+3. `'''.*\.md$'''`, `'''.*\.txt$'''` — the fixture must not be `.md` or `.txt`.
+   `.sh` is clean.
+4. `[allowlist].regexes` at `:68-75` — the planted **value** must not contain
+   `EXAMPLE_`, `PLACEHOLDER_`, `YOUR_..._HERE`, `<...>` or `${...}`, and the
+   line must not be of the form `echo ... export AWS` (`'''echo.*export\s+AWS'''`).
+   So: no `echo` prefix, no shell interpolation, no angle brackets.
+
+`${TEMP_DIR}` from `mktemp -d` is `/tmp/tmp.XXXXXXXX`, which trips none of these.
+`scan-dirty/deploy.sh` trips none of these. That is why those names.
 
 ## Order of work
 
-1. **Reproduce before editing.** Run `bash tests/security/test_pipeline_integration.sh`; confirm
-   `Passed: 21  Failed: 2`.
+**1. Probe before writing a line of test code.** The unresolved fact above is a
+prerequisite, not a detail. In a scratch directory outside the repo:
 
-   *Permission note — this is what killed the two previous stages (max_turns, 18 then 17
-   denials).* `.claude/settings.json` grants that command as an **exact match** (`dd9c482`): run
-   it plain, with **no pipe, no redirect, no `tee`**, or it is denied. `grype db status` is
-   likewise exact — no redirect when you run it yourself (inside the test script a redirect is
-   fine; the script runs under the permitted command). Do **not** try to invoke `syft` or `grype`
-   scans directly: those are deliberately un-wildcarded because both accept an output-file
-   option, which `eb93902` caught as a write primitive. Also expect the sandbox to refuse writes
-   outside the worktree and `$(...)`-derived redirect targets, regardless of what CLAUDE.md's
-   auto-approve list says.
+```sh
+gitleaks version
+D=$(mktemp -d); mkdir -p "$D/scan-dirty"
+printf '#!/bin/bash\nexport AWS_SECRET_ACCESS_KEY=%s\n' 'wJalrXUtnFEMIK7MDENGbPxRfiCYzzzzKEYzzzz' > "$D/scan-dirty/deploy.sh"
+bash scripts/security/secret-scan.sh --path "$D/scan-dirty" --output "$D/out"; echo "EXIT=$?"
+jq -r '.[] | "\(.RuleID) | \(.File)"' "$D/out/secrets.json"
+```
 
-2. **Fix Test 3 (SBOM).** Flags, then assertion, then guard. Run the suite; `syft` needs no
-   database so this one should genuinely execute and pass. **Confirm the asserted filename
-   against what actually landed, not against this plan.** If the real name differs from
-   `nubiferos-test.sbom.json`, the real name wins and this plan was wrong — item 9 is explicit on
-   that point.
+Record the version, the exit code, and the reported `.File` — the last one
+settles trap 1. Then branch:
 
-3. **Fix Test 4 (vuln scan).** Flags, fixture rename to `test.sbom.json`, assertion, and the
-   DB-aware guard. Expect a SKIP on this host (measurement 5), visible as `Skipped: 1` with a
-   message naming the DB. A skip is the honest outcome; a pass would be a lie and a fail would be
-   a lie in the other direction. Keep the existing both-branches structure that tolerates a
-   non-zero exit when findings exist — that part is legitimate (`vuln-scan.sh:383-392` exits 1
-   above threshold) — but both branches must still assert the output file, as they already do.
+- **Branch A — it exits 1 and names `aws-credential-export`.** The wrapper is
+  fine; the defect was purely the missing test. Go to step 2 and touch no
+  script. Note that the new assertion will then be **green on arrival**: see
+  *On `verify_red`* below. Do not manufacture a red by breaking the scanner.
+- **Branch B — it exits 0, or 2, or writes no finding.** Then the clean-repo
+  case has been passing vacuously and this is a live defect in
+  `secret-scan.sh`, not in the test. Fix the wrapper to match what CI already
+  does — directory mode (`gitleaks dir`, or `detect --no-git`, whichever the
+  installed version supports) — **and** make `:191-196` stop discarding
+  gitleaks' exit status: a scanner that failed must exit **2** (script error,
+  which that script's own header at `:17` already documents) and must never be
+  reported as 0 = no secrets found. That is the task's governing principle
+  applied to the wrapper itself. Read *Constraints* before editing that file.
 
-4. **Fix Test 6 (secret scan) — bounded, and flagged rather than buried.**
-   - **In:** the call site — same defect, same one-line shape, same file, now reproduced
-     (measurement 4) — and `log_pass` on the failure branch becomes `log_fail`. `secret-scan.sh`
-     documents exit 0 = no secrets / 1 = secrets found / 2 = script error (`:14-17`) and the
-     fixture is a clean repo, so anything but 0 is a real failure. Add an assertion on
-     `"${TEMP_DIR}/secret-output/secrets.json"` so the check proves the scan ran rather than that
-     a script merely exited.
-   - **Out:** planting a real secret and asserting it is *detected*. That is a new test case, not
-     the repair of a broken call. It goes to KNOWN_ISSUES in step 6.
-   - **If a reviewer judges even the "in" part to exceed item 9's "both call sites":** revert
-     step 4 entirely and record all of Test 6 in KNOWN_ISSUES with the measurement-4 evidence.
-     Raised explicitly because item 4 is filed under "Out of the gate's reach" even though this
-     one line is now plainly inside it, and because the alternative — repairing two positional
-     call sites while knowingly leaving the third beside them — is the thing this task forbids.
+Writing the fixture first and the probe second is how someone concludes "the
+pattern must be wrong" and reaches for a looser rule. Probe first.
 
-5. **Item 8b — `testing/run-gate.sh:110-113`.** Preferred fix: **delete the parenthetical**
-   rather than correct it. `verify-installed-disk.py` already names its own missing prerequisite
-   precisely, with a path — `"ERROR: selftest needs mtools (mformat/mmd/mcopy)"` (`:780`) and
-   `"ERROR: selftest needs dosfstools (mkfs.fat) …"` (`:795-796`) — and the gate message already
-   says "Install what it named above". A second hand-maintained copy of a list beside the thing
-   that already prints it accurately is the same shape as 7b, whose own conclusion was "either
-   derive it or stop asserting a number there; a wrong count is worse than no count." If a
-   parenthetical is kept for the operator's benefit it must read `(mtools, dosfstools)` and must
-   not mention qemu-img, which `:52-55` states the selftest never uses.
+**2. Fix the comment at `:286`.** It reads `# Create test files with and without
+secrets` above a block that creates only `clean.py`. It is the smallest change
+in the task and it is the one that named the defect, so land it with the thing
+it describes rather than separately.
 
-6. **`docs/KNOWN_ISSUES.md`**, last, so it records what landed rather than what was intended:
-   - **Item 4, bullet 3** (lines 91-93, the `test_pipeline_integration.sh:248-252` secret-scan
-     finding): promote from "may call `log_pass` on both branches" to **confirmed**, quoting the
-     `Unknown option:` + `✓ PASS` output as evidence, and mark it fixed — or, if step 4 was
-     reverted, leave it open with that evidence and with "may" removed, since it has been
-     reproduced.
-   - **Item 4, bullet 4** (lines 94-97, `verify-iso-contents.sh`): `task.md` asks for this
-     correction twice. The entry says it "may print PASS having compared zero files"; measured
-     against the real v0.1.6 ISO on 2026-12-15 it reported `Checked 11 file(s).` and an earned
-     `PASS`. Rewrite as **latent** — a missing guard against a future layout change, not a check
-     that lies today — and note the work now belongs to `verify_iso --in-place` per item 8.
-     Overstating a finding is itself forbidden by this task's governing principle; this
-     correction is the task holding itself to it.
-   - **Item 4's heading** ("Six unverified high-severity findings") and the **section heading**
-     at line 15 ("Four … Remain Open"): both are hand-maintained counts this commit makes stale
-     — the third time a count here has gone stale inside the comment documenting staleness. Drop
-     the numbers; enumerate without counting.
-   - Record that item 9 is now **inside** the gate's reach (`c6322d6` put the suite in
-     `run-gate.sh`), so the "Outside the Gate's Reach" framing no longer covers it.
+**3. Add the dirty fixture and its assertions**, inside the existing
+`command -v gitleaks` guard at `:285` — one guard, both directions. Keep the
+clean case first and unchanged; a reviewer must be able to see that the pair
+asserts opposite outcomes over the same script. Required assertions:
 
-7. **Demonstrate each fix fails for the right reason.** Definition of Done requires a mutation or
-   injected failure, "not asserted. Inject into a copy, confirm the non-zero exit, restore."
-   Minimum three, each into a **copy**, each confirmed non-zero, each restored:
-   - revert the SBOM call to positional → expect `Unknown option:` and
-     `log_fail "SBOM generation script failed"`;
-   - keep correct flags but mutate the asserted SBOM filename to a name nothing writes → expect
-     `SBOM generation did not produce CycloneDX output`. **This is the important one**: it proves
-     the assertion is checked against reality rather than re-guessed;
-   - restore Test 6's failure branch to `log_pass` and feed it a failing call → the suite goes
-     green, demonstrating precisely the defect that was removed.
-   Record the commands and exit codes in the commit message.
+- `secret-scan.sh` exits **1** (not merely non-zero: 2 is a script error and
+  must fail the check, because "the scanner broke" is not "the scanner found a
+  secret"). Capture the status explicitly — the suite runs under `set -e`
+  (`:5`), so use `if ...; then ... else rc=$?; fi` or a guarded call, never a
+  bare invocation.
+- `${TEMP_DIR}/secret-output-dirty/secrets.json` exists and contains a finding
+  for `aws-credential-export`.
+- On every failure branch, `log_fail` with a message that says which direction
+  failed. Both branches calling `log_pass` is the exact defect `8f7bc56` removed
+  from this same block; do not reintroduce its shape.
 
-8. **Green the gate.** `bash testing/run-gate.sh` must exit 0 / `GATE: PASS`. Expect the security
-   suite at roughly `Passed: 23  Failed: 0  Skipped: 1` (Test 4 skipped for the absent grype DB),
-   component suites 167 tests, selftest 11/11. Anything else red is unrelated to this change and
-   must be reported, not worked around.
+Do **not** add a hand-maintained test count anywhere. The pass total moves from
+23 to 25 and nothing should assert that number — that is finding 7b, twice
+burned already.
 
-**Order rationale:** reproduce before editing, so the fix is anchored to observed behaviour
-rather than to this plan's reading of the source; Test 3 before Test 4, because Test 3 genuinely
-executes and proves the flag-fix pattern while Test 4 can only be shown to skip correctly; docs
-last, so they describe what landed; injections before done, because an unmutated fix is an
-assertion and this entire task exists because assertions were trusted.
+**4. Demonstrate the check can fail, per Definition of done.** In a *copy* of
+the suite, delete the planted `export` line from the fixture (leaving the file
+and the assertions), run it, and confirm the new assertion goes red with the
+right message; restore. Record the command and output. This is the
+demonstration task.md asks for by name: *"removing the planted secret turns the
+new assertion red."* An assertion whose red has never been seen is the thing
+being fixed.
 
----
+**5. Re-run `bash testing/run-gate.sh`** end to end and confirm `GATE: PASS`
+with the security suite at 25 passed / 0 failed / 0 skipped on this host.
+
+**6. Write `docs/KNOWN_ISSUES.md:123-126`** last, from the recorded evidence
+rather than from intent — exit code observed, `RuleID` observed, mutation result
+observed. If step 1 landed on Branch B, that paragraph must also say that
+`secret-scan.sh` was scanning in git mode against non-git fixtures and that the
+clean case had therefore been proving nothing.
+
+### On `verify_red` — stated now so it is not discovered as a surprise
+
+Item 10 is a **missing check over behaviour that may already be correct**. Under
+Branch A the new assertion passes the moment it is written, so `verify_red` has
+nothing to go red on for this item, and that is a property of the item, not a
+failure of the work. task.md's claim that item 10 is "now gateable" is true in
+the sense that the gate *executes* this file (`c6322d6`) — it does not promise
+the new assertion starts red. Under Branch B it starts red for a real reason and
+the pipeline behaves normally.
+
+If Branch A holds: do not break the scanner, pad the fixture, or weaken the
+assertion to produce a red. Report plainly that `verify_red` could not go red
+here, with the step-4 mutation standing as the discrimination evidence instead,
+and put that sentence in `docs/KNOWN_ISSUES.md` too. Reporting a red that was
+engineered is the same lie as reporting a green that was not earned.
+
+## Constraints the implement stage must respect
+
+- **`scripts/**` is a `publish-packages.yml` trigger path** (`.github/workflows/publish-packages.yml:6-11`).
+  A push of `scripts/security/secret-scan.sh` **to trunk** republishes every
+  package at `${BASE_VERSION}-build.${run_number}` and ships it to installed
+  machines via the six-hourly updater — the accident that workflow's own comment
+  (`:15-20`) records happening twice on 2026-12-13. Work here is on
+  `work/code-run`, so a branch push is safe; the hazard is at merge. Prefer the
+  caller-only fix (Branch A). If Branch B forces a wrapper change, say so
+  explicitly in the commit message so the merge is a decision and not a
+  surprise. `tests/security/**` and `docs/**` are not trigger paths.
+- **Do not make the scanner guards unconditional.** `command -v gitleaks` at
+  `:285` must keep skipping on a host without it. task.md says this in as many
+  words, and `security-scan.yml:204-206` explains why.
+- The suite runs `set -e` (`:5`). A command expected to exit non-zero must be
+  guarded or the suite dies mid-run and reports whatever it had counted so far.
+- No `|| true`, and no `tee` without `pipefail`, anywhere near this work —
+  `testing/run-gate.sh`'s header is explicit that the hub detects that shape.
 
 ## Will NOT do
 
-- **Touch `scripts/security/*.sh`.** The wrappers are correct; the callers are wrong — which is
-  what item 9 asks ("Fix both call sites"). `scripts/**` also triggers `publish-packages.yml`
-  (measurement 7), shipping a rebuilt package to every installed machine within six hours.
-- **Make the syft/grype guards unconditional.** `task.md` forbids it in as many words, and
-  `security-scan.yml:204-206` explains why. Absent or unusable scanners SKIP, naming the missing
-  prerequisite.
-- **Install a grype database**, by download or otherwise, to force Test 4 to run. That makes the
-  gate network-dependent and slow; the skip is the honest verdict.
-- **Add `|| true`, a bare `tee`, or any redirect that swallows a script's exit status.**
-  `run-gate.sh:65-68` forbids this shape and the hub detects it from the output.
-- **Item 8's real work** — `verify-iso-contents.sh`'s `CHECKED -eq 0` guard and exit 2 on an
-  unparseable `MAP`. It needs an ISO, which cannot exist in a `code` worktree because `output/`
-  is gitignored; it belongs to `verify_iso --in-place`. Only the KNOWN_ISSUES correction about it
-  is in scope here. Do **not** build a fixture ISO with `mksquashfs` — that is what consumed the
-  two dead runs, and `task.md` calls it "the wrong shape of test".
-- **Items 1, 2, 3** (`test-install-bootloader.sh` ×2, `security-monitor.sh`'s comment). All under
-  "Out of the gate's reach": 1 and 2 need root, loop devices and both grub-install platforms; 3 is
-  a comment no test can verify, and `configs/**` is another publish trigger.
-- **The `tests/security/` property suites** (`test_*_properties.py`). They need pytest+hypothesis,
-  blocked by PEP 668 on this host, so any claim about them would be unverifiable here — which is
-  the defect, not a fix for it.
-- **Add the other `tests/security/*.sh` suites to the gate.** `run-gate.sh:47-49` excludes them
-  deliberately: they assert that a script *contains* a string. Adding them would be adding more
-  checks that cannot fail.
-- **Write a planted-secret detection test** (step 4) — recorded in KNOWN_ISSUES instead.
-- **Change `.orchestrator/project.yaml`'s `test_command`.** The gate is the project's to choose,
-  not a running agent's — the precedent set when an earlier planner refused to repoint it mid-run.
-- **Re-wire `build/setup-calamares-minimal.sh`** into any workflow (CLAUDE.md prohibition; a CI
-  guard enforces it).
-- **Touch `testing/verify-installed-disk.py`.** It is at 11/11 and items 5, 6, 7 are DONE.
-- **Refresh `.orchestrator/tests-written.md`**, which still describes item 7's test stage. It
-  belongs to the `test` stage, not to me.
-
----
+- **task.md items 1, 2, 3, 4 and 8 (other than 8b).** All are under *Out of the
+  gate's reach*; `verify_red` cannot go red on any of them. Items 1 and 2 need
+  root, loop devices and both grub-install platforms; item 3 is a comment, which
+  no test can verify; item 4 is reproduction work; item 8 needs a real ISO,
+  which cannot exist in a `code` worktree because `output/` is gitignored, and
+  belongs to `nubifer run verify_iso --in-place`.
+- **Re-fixing items 5, 6, 7, 9 or 8b.** All verified present in this worktree
+  above. `.reviews/pr-reviewer.md` being `status: open` is a stale file.
+- **Correcting `docs/KNOWN_ISSUES.md` item 4's overstatement** of the
+  `verify-iso-contents.sh` zero-compare — already done at `:127-138`, which now
+  says *latent, not active* with the measured `Checked 11 file(s).` evidence.
+- **Widening `testing/run-gate.sh`.** The other `tests/security/*.sh` suites
+  mostly assert that a script *contains* a string; adding them would add checks
+  that cannot fail, which is the defect, not the fix.
+- **Editing `security/gitleaks.toml`.** Loosening the allowlist or adding a rule
+  to make the fixture match is the "obvious wrong fix" task.md names. The
+  fixture must match a rule that already exists. If it does not match, the
+  fixture is wrong — not the config.
+- **Any `packaging/` change, anything needing the GPG passphrase or org-level
+  secrets, and wiring `build/setup-calamares-minimal.sh` into any workflow.**
+- Touching `.orchestrator/task.md`. Marking item 10 DONE has been a separate
+  task-file commit for every prior item (`6b9ed58`, `fd69c47`, `84a57f7`); keep
+  that pattern rather than mixing it into the fix.
 
 ## CLAUDE.md claims I could not confirm against the repo
 
-- **`.kiro/specs/modern-cloud-auth/` does not exist.** CLAUDE.md names it as the Current Focus
-  spec pointer; `.kiro/specs/` contains only `custom-linux-distro`. Verified directly this
-  session, independently of the previous plan's identical claim. Nothing here depends on it, but
-  the pointer is dead and the task.md context line "Phase 2 … Spec: `.kiro/specs/modern-cloud-auth/`"
-  inherits the same dead pointer.
-- **CLAUDE.md's "Testing / Quick Test Cycle" contradicts its own "ISO Build Policy".** The former
-  says "Push to `trunk` triggers GitHub Actions build"; the latter says "Pushes NEVER trigger ISO
-  builds". The ISO Build Policy section is the one dated and reasoned, so it is the one to
-  believe. Not load-bearing here.
-- **CLAUDE.md's "Auto-approve" list does not match this sandbox's actual behaviour.** It claims
-  auto-approval for "bash build/build-debs.sh and other build scripts", `cat`/`head`/`tail`, and
-  "any command using shell substitution". In this session, direct invocation of
-  `bash scripts/security/generate-sbom.sh …` was denied, as were `$(...)`-derived redirect targets
-  and writes outside the worktree. **The effective permission set is `.claude/settings.json`, not
-  CLAUDE.md's prose** — plan around the former and expect exact-match grants (step 1). This is the
-  single biggest turn-budget risk for the implement stage.
-- Paths CLAUDE.md names that this plan relies on were all verified present:
-  `docs/KNOWN_ISSUES.md`, `docs/fixes/`, `.github/workflows/build-iso.yml`, `brand/brand.conf`,
-  `scripts/security/*`, `tests/security/*`, `testing/run-gate.sh`.
+Everything CLAUDE.md names that this plan depends on was checked and exists:
+`installer/calamares/`, `scripts/security/`, `.github/workflows/build-iso.yml`,
+`docs/KNOWN_ISSUES.md`, `testing/` and the `trunk` branch convention. Two
+caveats worth stating, neither of which blocks the work:
+
+1. CLAUDE.md's *Testing → Quick Test Cycle* says "Push to `trunk` triggers
+   GitHub Actions build". That contradicts *ISO Build Policy* in the same file
+   ("Pushes NEVER trigger ISO builds") and contradicts the repo:
+   `build-iso.yml` is dispatch/cron only. The ISO Build Policy section is the
+   accurate one. This is cosmetic for item 10 but it is the same class of stale
+   claim the task is about, so it is recorded rather than silently worked around.
+2. CLAUDE.md's *Autonomy & Permissions* lists `python3`, `find`, `cat` and "any
+   command using shell substitution" as auto-approved. In this stage's sandbox
+   they were not: `gitleaks version`, `mkdir`, `printf >file` and
+   `bash scripts/security/secret-scan.sh ...` were all refused, and `Write`
+   outside the worktree was denied. **That refusal is the sole reason step 1's
+   probe is unresolved in this plan.** The implement stage should expect to need
+   those permissions and should not read the gap as a finding about the repo.
+
+Neither CLAUDE.md nor `.orchestrator/task.md` carried a truncation warning; both
+were read in full.
