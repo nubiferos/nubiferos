@@ -46,6 +46,58 @@ of `testing/run-gate.sh`.
 
 ## Scope — gateable, and therefore the work a `code` run should do
 
+### 11. `secret-scan.sh` reports "clean" when gitleaks itself fails
+
+From the `pr-reviewer` AMEND findings on the item 10 run. 11a is the core defect
+of this entire task file, found one layer below where we were looking — inside
+the script item 10 just repaired.
+
+**11a (the important one).** `scripts/security/secret-scan.sh:212-230`:
+
+    local exit_code=0
+    gitleaks dir ... || exit_code=$?
+
+captures the status and never reads it again. shellcheck agrees —
+`SC2034: exit_code appears unused`. stderr goes to `/dev/null`, and
+`finding_count` defaults to 0 when the report file is missing. So a gitleaks
+*failure* prints a green tick. Measured by the reviewer, with an invalid TOML via
+`--config`, over a directory containing a real exported AWS secret:
+
+    exit = 0
+    stdout: "✓ No secrets found!"
+    secrets.json exists: False
+
+A scanner that cannot run must say so — exit 2, per this script's own documented
+contract (0 none, 1 found, 2 error). Reporting zero findings from zero scanned
+input is the defect the whole audit was about.
+
+- Read `exit_code` and act on it. gitleaks' own exit 1 means "secrets found";
+  anything else means it failed.
+- Do not discard stderr unconditionally; a failure's reason is the one thing
+  worth keeping.
+- Treat a missing report file as a failure, never as zero findings.
+- The regression test must assert the FAILURE direction: an invalid `--config`
+  over a dirty fixture has to produce a non-zero exit and must not print a
+  success line.
+
+**11b.** `--config <path that does not exist>` is silently dropped, taking the
+repo's rules with it — so a typo in the config path scans with gitleaks'
+defaults instead of NubiferOS's. Make an unreadable `--config` a setup error.
+
+**11c.** An absolute `--path` re-routes allowlist matching, so the `detect`→`dir`
+fix closes the CI/wrapper divergence only halfway. The reviewer has the detail.
+
+**11d (not code, record it).** The item 10 regression test does not run in CI:
+`security-scan.yml:189-230` installs shellcheck and pytest/pyyaml/hypothesis and
+no gitleaks, so Test 6 takes `log_skip` in both directions. That is per the plan
+— absent scanners must still skip — and not a violation, but it means the guard
+against the defect just fixed executes only on hosts that happen to have
+gitleaks. `secret-scan.sh` could revert tomorrow and CI would stay green. State
+it in `docs/KNOWN_ISSUES.md` as a limit of the new coverage; do not "fix" it by
+making the block unconditional.
+
+**11e.** The new KNOWN_ISSUES paragraph is misdated. Trivial, fix in passing.
+
 ### 10. Secret detection is still only tested in the direction that proves nothing
 
 Item 9's run fixed three real things in `tests/security/test_pipeline_integration.sh`
