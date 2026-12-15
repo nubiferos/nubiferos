@@ -1,207 +1,190 @@
-# Plan — stage `plan` (pipeline `code`)
+# Plan — item 8 (+8b): the ISO fidelity check that cannot report "compared nothing"
 
-## Scope
+## What is actually left
 
-`.orchestrator/task.md` **item 7 only** — the three amendments the `pr-reviewer`
-left open on item 6 (run `20261215T003946-code-438cf0`, verdict AMEND, report
-still open at `.reviews/pr-reviewer.md`):
+Verified against this worktree before planning, not assumed:
 
-- **7a** `unknown_encryption_line()` states a reason that is false at 2 of its 4
-  call sites.
-- **7b** `testing/run-gate.sh:19-24` understates the selftest it gates (says
-  nine, suite reports 11), inside the comment that documents that staleness.
-- **7c** `_verdict()` discards the captured diagnostics when `inspect()` raises.
-
-Items 5 and 6 are marked DONE in task.md and reproduce as done here. Items 1–4
-are declared "Out of the gate's reach — tracked here, verified by hand" and are
-explicitly "not work for a `code` run"; they are already recorded in
-`docs/KNOWN_ISSUES.md` under *🟡 HIGH: Four "Checks That Cannot Fail" Remain
-Open, Outside the Gate's Reach* (verified: lines 15–124), so the Definition of
-Done's documentation requirement is already satisfied for them and needs no new
-entry from this run.
-
-### Measured on this worktree before planning (not taken on trust)
-
-```
-git log --oneline -1                                  -> fd69c47
-python3 testing/verify-installed-disk.py --selftest   -> exit 0, SELFTEST PASSED: 11/11
-grep -n "nine verdicts" testing/run-gate.sh           -> :19
-```
-
-So 7b's premise holds exactly: the gate comment says nine, the suite reports 11.
-Prerequisites are present on this host (the two `mkfs.fat` cases ran, so
-`mtools` and `dosfstools` are installed — the selftest would have exited 2
-otherwise).
-
-### One structural fact that governs the whole plan
-
-`testing/verify-installed-disk.py` holds **both** the implementation and its
-test harness in one file. The split that matters for the pipeline:
-
-| Region | Lines | Owner |
+| task.md item | State | Evidence |
 |---|---|---|
-| `ENC_*`/`BOOT_*` banner constants | 66–75 | shared contract |
-| `unknown_encryption_line()`, `inspect()` and its four early returns | 131–143, 383–559 | **implement** stage |
-| `_verdict()`, `_banner_lines()`, fixtures, `selftest()` case list and assertion loop | 666–928 | **test** stage |
+| 5, 6, 7a, 7b, 7c | **DONE** | `390c1aa`, `121e893`, `f894b98`, `145336b` all in `git log`. The four `ENC_UNKNOWN_WHY_*` constants exist (`verify-installed-disk.py:89-92`) and are wired at all four call sites (`:424`, `:434`, `:462`, `:500`). `run-gate.sh:19-28` no longer asserts a hand-maintained count. |
+| 8 | **OPEN** | `verify-iso-contents.sh:82` echoes `CHECKED` and never compares it; `:101` prints PASS on `FAIL=0` regardless. |
+| 8b | **OPEN** | `run-gate.sh:112` tells the operator to install "mtools, qemu-img"; `:51-55` of the same file says mtools + **dosfstools** and explicitly NOT qemu-img. |
+| 1, 2, 3, 4 | Out of the gate's reach — **not this run's work**, per task.md | — |
 
-The implement stage must not loosen, delete or re-word any assertion in
-`selftest()` to go green — in particular not the per-call-site reason
-assertions 7a adds, which are the whole point of 7a ("the selftest must assert
-the reason text, not just the `ENCRYPTION UNKNOWN:` prefix, or this reverts
-silently"). The way to green is to make each call site pass its own true reason.
+Baseline measured this stage: `bash testing/run-gate.sh` → `GATE: PASS`,
+`component suites run: 4`, `SELFTEST PASSED: 11/11 verdicts correct`.
+
+## The problem this plan has to solve first, stated plainly
+
+`testing/run-gate.sh` **does not run** `testing/verify-iso-contents.sh` — its own
+header says so at `:39-41`, and the reason given is factual: that script needs a
+built ISO. So as the gate stands, no change to `verify-iso-contents.sh` can make
+`verify_red` go red, and the run would fail at `verify_red` for the same reason
+an earlier run did.
+
+Two further facts close off the route task.md suggests:
+
+- `output/` **does not exist in this worktree** and cannot. It is in
+  `.gitignore:3`, a run builds its worktree from committed state, and
+  `verify_iso.yaml` already records that the pipeline must be run `--in-place`
+  from the project checkout. So "a real run against the fetched ISO" is
+  **structurally impossible from here**. It is recorded below as a manual
+  follow-up rather than quietly dropped.
+- Therefore the guard has to be demonstrated some other way, and the only way
+  that is a *test* rather than an assertion is a fixture the gate can build
+  itself.
+
+**Resolution: give `verify-iso-contents.sh` a `--selftest` that builds tiny
+synthetic ISOs, and run that from the gate.** Confirmed feasible: `mksquashfs`,
+`xorriso` and `unsquashfs` are all present on this host (`/usr/bin/...`), all
+unprivileged, and the fixture is a handful of KB. This mirrors the convention
+`verify-installed-disk.py` already established (synthetic fixtures, a case list,
+assertions on printed output, `SELFTEST PASSED: N/N`).
+
+**What I am deliberately NOT doing:** changing `test_command` in
+`.orchestrator/project.yaml`. It stays `bash testing/run-gate.sh`. A previous
+planner refused to repoint the gate mid-run and task.md endorses that refusal.
+Adding a newly-runnable check *inside* the gate body is a different act, and
+necessary — but a reviewer should be able to disagree with it knowingly, so:
+the exclusion at `run-gate.sh:39-41` is justified by "needs a built ISO", and a
+selftest over synthetic fixtures does not need one. That exclusion comment must
+be amended in the same commit, or it becomes exactly the stale claim this task
+exists to kill.
+
+## A correction to task.md's suggested injection — read before demonstrating
+
+task.md says to demonstrate by pointing `MAP` "at a path the squashfs does not
+carry". Walking `:62-81`, that does **not** exercise the zero-compare bug:
+
+- mapped path absent from ISO **and** present in source at the commit → the
+  `MISSING from ISO` branch sets `FAIL=1`, so it already exits 1 today;
+- mapped path absent from ISO **and** absent from source at the commit →
+  `continue`, no `FAIL`, `CHECKED` stays 0 → **PASS over zero comparisons**.
+
+Only the second is the defect. An implementer who demonstrates with the first
+will have shown a failure that was already failing, for an unrelated reason —
+a fake demonstration, which is the thing this task is about. The fixture must
+make the **repo side** miss too.
+
+This also confirms task.md's own framing: the bug is **latent, not active**. The
+real v0.1.6 run reported `Checked 11 file(s).` and its PASS was earned.
 
 ## Files to touch
 
-| Path | Change |
-|---|---|
-| `testing/verify-installed-disk.py` | 7a: add four per-site reason constants next to the existing banner constants; give `unknown_encryption_line()` a `reason` parameter; pass the site-true reason at each of the four call sites (`:392`, `:401`, `:428`, `:465`). 7a (test side): extend each selftest case tuple with an expected reason and assert it against the emitted encryption banner line. 7c: wrap `_verdict()`'s capture in `try/finally` so captured output is re-printed even when `inspect()` raises, and catch a raising case in the assertion loop so it is recorded as a failed verdict instead of aborting the suite. |
-| `testing/run-gate.sh` | 7b: in the `verify-installed-disk.py --selftest` bullet (lines 19–28), remove the hand-maintained count **and** the hand-maintained enumeration of cases; state instead that the case list lives in `selftest()` and that the count is derived at runtime by the existing `SELFTEST PASSED: N/N` grep at `:97`. Keep the historical "this said six while the suite reported 8/8" sentence — it is the reason the number is no longer written here. Comment-only; no executable line changes. |
+| Path | Change | Owner |
+|---|---|---|
+| `testing/verify-iso-contents.sh` | Accept `--selftest`; let `MAP` come from `$VERIFY_ISO_MAP_FILE` when set (inert otherwise); add the selftest harness + cases | **test** stage |
+| `testing/verify-iso-contents.sh` | The two guards: unparseable/empty `MAP` → exit 2; `CHECKED -eq 0` → exit 1 "compared zero files" | **implement** stage |
+| `testing/run-gate.sh` | `:112` — replace "mtools, qemu-img" with "mtools, dosfstools" (8b); amend the `:39-41` exclusion so it no longer claims this script never runs here; add a third section running the new selftest | **implement** stage |
+| `.github/workflows/component-tests.yml` | New step running the ISO-contents selftest, installing `squashfs-tools xorriso` (CI runs the selftests directly — it never invokes `run-gate.sh`; confirmed by grep) | **implement** stage |
+| `docs/KNOWN_ISSUES.md` | Correct item 4's fourth bullet (`:94-97`) to "latent, not active" with the measured `Checked 11 file(s).`; move it to resolved once the guard lands; record the undemonstrable real-ISO re-run | **implement** stage |
 
-Nothing else. No new files. No `docs/KNOWN_ISSUES.md` change (see *Will NOT do*).
+The ownership split matters: if the **test** stage writes the guards, there is no
+red left to go green. If it cannot touch `$VERIFY_ISO_MAP_FILE`, it cannot write
+a runnable test at all — hence that one inert hook is test-owned, exactly as the
+shared constant block was last run.
+
+None of these paths triggers `publish-packages.yml` (its paths are
+`components/**`, `scripts/**`, `configs/**`, `brand/**`, `packaging/**`,
+`build/build-debs.sh`, `build/publish-repo.sh` — confirmed at
+`publish-packages.yml:5-22`). Nothing here ships a package.
 
 ## Interfaces added or changed
 
-```python
-# testing/verify-installed-disk.py — new module constants, beside BOOT_*/ENC_* (66-75).
-# One per early-return site. Each must be (a) true at its site, (b) distinct from
-# the other three, (c) short enough to sit on the banner's FIRST line after the
-# "ENCRYPTION UNKNOWN: " prefix (<= ~55 chars), (d) free of any claim that the
-# disk was unreadable at the two sites where it demonstrably was read.
-ENC_UNKNOWN_WHY_NO_MBR: str   # :392 — no MBR 0x55AA: nothing was read past sector 0
-ENC_UNKNOWN_WHY_NO_GPT: str   # :401 — GPT would not parse, so no partition was located
-ENC_UNKNOWN_WHY_NO_ESP: str   # :428 — GPT parsed and partitions listed; boot path failed first
-ENC_UNKNOWN_WHY_BAD_ESP: str  # :465 — same, plus: LUKS magic here was read only to explain the ESP failure
+```
+# testing/verify-iso-contents.sh
+verify-iso-contents.sh --selftest            # synthetic fixtures, no ISO needed
+verify-iso-contents.sh <iso> <commit> [ref]  # unchanged
 
-# changed signature — was unknown_encryption_line()
-def unknown_encryption_line(reason: str) -> str:
-    """ENCRYPTION UNKNOWN banner. `reason` goes on the FIRST line, directly
-    after the prefix; the shared, always-true tail ('not a finding of "not
-    encrypted" — nothing scanned it') continues on indented lines below."""
+VERIFY_ISO_MAP_FILE=<path>   # env; when set, MAP is read from this file
+                             # instead of the built-in heredoc. Unset =>
+                             # byte-identical behaviour to today.
 
-# changed call sites, one argument each
-inspect() :392 -> print_verdict(not_bootable_line(), unknown_encryption_line(ENC_UNKNOWN_WHY_NO_MBR))
-inspect() :401 -> print_verdict(not_bootable_line(), unknown_encryption_line(ENC_UNKNOWN_WHY_NO_GPT))
-inspect() :428 -> print_verdict(not_bootable_line(), unknown_encryption_line(ENC_UNKNOWN_WHY_NO_ESP))
-inspect() :465 -> print_verdict(not_bootable_line(), unknown_encryption_line(ENC_UNKNOWN_WHY_BAD_ESP))
+# exit codes
+0  every mapped file compared and matched
+1  a mismatch, a MISSING-but-in-source file, OR  <-- new
+   CHECKED -eq 0 ("compared zero files")         <-- new
+2  setup error: missing tool, absent ISO, commit not in history, OR
+   MAP empty / no line with two non-empty tab-separated fields  <-- new
 
-# selftest case tuple — widened from 5 fields to 6
-# (label, path, expected_exit, expected_boot_prefix, expected_enc_prefix, expected_enc_reason)
-#   expected_enc_reason is one of the four ENC_UNKNOWN_WHY_* constants for the
-#   four UNKNOWN cases (luks-as-esp, blank, no-gpt, no-esp) and None for the
-#   other seven. None means "assert the prefix only", never "skip the case".
-
-# _verdict() — signature unchanged, (exit_code, stdout); behaviour changed:
-#   captured output is re-printed in a `finally`, then the exception re-raised.
+# stdout contract the selftest and the gate assert on
+"compared zero files"                      # on the new exit-1 path
+"SELFTEST PASSED: N/N checks correct"      # N derived, never hand-written
 ```
 
-Unchanged on purpose, because other things depend on them: exit codes 0/1/2/3;
-the `BOOT_*`/`ENC_*` prefixes; the `SELFTEST PASSED: N/N verdicts correct`
-summary line that `run-gate.sh:97` greps; `--selftest`'s exit 2 on a missing
-prerequisite.
+```
+# testing/run-gate.sh — third section, same discipline as the existing two
+bash testing/verify-iso-contents.sh --selftest
+  rc 0 + "SELFTEST PASSED: N/N" with N>0 -> PASS
+  rc 2                                   -> COULD NOT RUN -> status=1 (never 0)
+  rc *                                   -> FAILED        -> status=1
+```
 
 ## Order of work
 
-1. **7b first — it is comment-only and independent.** Doing it first keeps it
-   out of the way of the red/green sequence, and it cannot affect either. Verify
-   with `bash -n testing/run-gate.sh` and by confirming the diff touches only
-   comment lines.
-2. **7a, test side (the red).** Add the four reason constants, widen the case
-   tuple, and assert `expected_enc_reason in enc_lines[0]` for the four UNKNOWN
-   cases. With `unknown_encryption_line()` still emitting one shared string,
-   this must go red — report which cases and with what message. This is what
-   makes `verify_red` fail for the right reason; 7b and 7c cannot produce a red,
-   so if this assertion is not in place the gate has nothing to go red on.
-3. **7a, implementation side (the green).** Add the `reason` parameter and pass
-   the site-true constant at each of the four call sites. Re-run: 11/11.
-   Two constraints while writing the banner text:
-   - `_banner_lines()` matches on `lstrip().startswith(prefix)`, and the loop
-     requires **exactly one** encryption line per case. No continuation line may
-     begin with `ENCRYPTED:`, `NOT ENCRYPTED:` or `ENCRYPTION UNKNOWN:` after
-     lstripping — the existing continuation starts lowercase `not a finding…`
-     for exactly this reason. Keep that property.
-   - The reason must land on the first banner line, otherwise the simple
-     `in enc_lines[0]` assertion in step 2 cannot see it.
-4. **7c.** `try/finally` in `_verdict()` around the capture, re-printing
-   `buf.getvalue()` before the exception propagates (the `redirect_stdout`
-   context exits before the `finally` body, so the re-print reaches the real
-   stdout). Then, in the assertion loop, catch `Exception` from `_verdict()`,
-   `traceback.print_exc()`, and append
-   `f"inspect() raised {type(exc).__name__}: {exc}"` as that case's problem so
-   the suite still prints its summary and still reports `SELFTEST FAILED: n/N`.
-   A crash must be reported as a failed case — never as a pass, and never as a
-   verdict about the disk. Last because it is pure diagnostics and has no red of
-   its own; doing it earlier would blur the step-2 red.
-5. **Demonstrate each touched check can fail, per the Definition of Done.**
-   Inject into a **copy**, confirm the non-zero exit, delete the copy:
-   - 7a: swap the reasons passed at `:428` and `:465` → two cases red with
-     "expected encryption verdict … reason" messages. Also re-confirm the
-     reviewer's own mutation still bites: replace one site's
-     `unknown_encryption_line(...)` with a literal `NOT ENCRYPTED:` line → red.
-   - 7c: `raise EOFError("injected")` at the top of `inspect()`. Before the
-     step-4 change: bare traceback, no per-case diagnostics, no summary. After:
-     the captured diagnostics print, the case is recorded, exit 1 with a summary.
-   - 7b: not demonstrable by a test (no test proves a comment accurate — same
-     class as task.md item 3). Verified by reading the diff against the measured
-     `SELFTEST PASSED: 11/11`.
-6. **`bash testing/run-gate.sh`** — the pipeline's gate, per
-   `.orchestrator/project.yaml:34`. Must end `GATE: PASS` (component suites
-   167 tests + selftest 11/11).
-7. **Record the numbers you measured** in the implement stage's own notes, not
-   as a claim copied from here. If the count ever stops being 11, 7b's premise
-   says do not hand-write the new number into `run-gate.sh`.
+1. **8b first** — one line at `run-gate.sh:112`. It has no red of its own, it is
+   isolated, and doing it before the file grows a third section avoids editing
+   the same region twice.
+2. **The `MAP` parse guard (exit 2)** — before the count guard, because it
+   decides which of the two new exits a blank `MAP` takes. Nothing was asked
+   for, so nothing was proven either way: that is a setup error, not a verdict.
+3. **The `CHECKED -eq 0` guard (exit 1)** — at `:100-106`, ahead of the PASS
+   branch, so a zero-file run can never reach `PASS`. Keep `Checked N file(s).`
+   printing; the guard is an addition, not a replacement.
+4. **Wire the selftest into `run-gate.sh`**, and in the same edit amend the
+   `:39-41` exclusion comment. Hazard: `:90` already does
+   `trap 'rm -f "$selftest_log"' EXIT` — a second bare `trap ... EXIT`
+   **replaces** it and leaks the first temp file. Use one trap covering both.
+5. **The CI step** in `component-tests.yml`, beside the existing disk-selftest
+   step at `:127-142`, installing `squashfs-tools xorriso`. Without it the new
+   check runs locally and nowhere else — a check that does not run in CI is half
+   the defect class this task is closing.
+6. **Demonstrate both guards by injection**, into a copy, then restore:
+   - blank `VERIFY_ISO_MAP_FILE` → expect exit 2, not 1 and not 0;
+   - a `MAP` whose install path is absent from the fixture squashfs **and**
+     whose repo path does not exist at the commit → today PASS +
+     `Checked 0 file(s).`; after the guard, exit 1 + `compared zero files`;
+   - a healthy fixture → still exit 0, with `Checked N file(s).`, N>0. This one
+     matters most: it proves the guard did not simply break the passing path.
+7. **`docs/KNOWN_ISSUES.md` last**, once the measurements above exist, so the
+   entry records what was observed rather than what was intended.
+8. **Re-run `bash testing/run-gate.sh`** — must end `GATE: PASS` with the
+   component suites still at 4 and the disk selftest still at 11/11. Any change
+   in either number means this work reached outside its scope.
 
 ## Will NOT do
 
-- **Add, remove or rename any selftest fixture or case.** The count stays 11.
-  `docs/KNOWN_ISSUES.md:118-124` and `.orchestrator/tests-written.md` both quote
-  11/11; changing the number would make two documents stale to fix a complaint
-  about a stale number. Item 7 asks for nothing new to be covered.
-- **A 12th case for 7c.** A fixture that makes `inspect()` raise is buildable —
-  a GPT header whose `entries_lba` points past EOF raises `EOFError` from
-  `read_at()` inside `parse_gpt()`, and only `ValueError` is caught at `:399` —
-  but adding it would abort the pre-fix suite before its summary printed, which
-  muddies the step-2 red that `verify_red` depends on. It is also a different
-  defect (an uncaught `EOFError` path) from the one 7c describes. task.md's
-  Definition of Done explicitly accepts "a mutation or an injected failure" as
-  the demonstration, which step 5 does. If that `EOFError` path is to be closed,
-  it belongs in a new task.md item, not here.
-- **Hoist the LUKS scan above the early returns** so the four sites could print
-  a real encryption verdict. The pr-reviewer called the existing decision not to
-  "sound and well argued"; 7a is about the stated reason, not the verdict.
-- **Change any exit code**, including inventing one for "not bootable,
-  encryption unknown" — task.md forbids it explicitly.
-- **Touch the `SELFTEST PASSED: N/N` contract or the `grep` at
-  `run-gate.sh:97`.** 7b is satisfied by deleting a hand-maintained number, not
-  by relaxing the runtime check that derives it.
-- **Any new `docs/KNOWN_ISSUES.md` entry.** Items 1–4 are already recorded there
-  with their evidence; item 7 is being fixed, not deferred. If any of 7a/7b/7c
-  is left unfixed, that one must be added there with its evidence before the run
-  is called done.
-- **Anything under `components/`, `scripts/`, `configs/`, `brand/`,
-  `packaging/`, `build/build-debs.sh` or `build/publish-repo.sh`.** Confirmed at
-  `.github/workflows/publish-packages.yml:5-13`: those are the trigger paths for
-  the package publisher, which versions every package `-build.<run>` and ships
-  it to installed machines via the six-hourly updater. `testing/**` is not among
-  them, so this plan's blast radius is nil.
-- **Wire `build/setup-calamares-minimal.sh` into anything** (CLAUDE.md
-  prohibition; a CI guard enforces it).
-- **Items 1–4, and widening the gate.** task.md settles both: items 1–4 cannot
-  go red under this gate, and `tests/security/*.sh` would be "adding more checks
-  that cannot fail".
+- **Not** change `test_command` in `.orchestrator/project.yaml`. The gate command
+  string is the project's to choose.
+- **Not** fetch, build, or commit an ISO. `output/` is gitignored and cannot
+  exist in a worktree; a 1.08GB artifact is not this run's business. The real-ISO
+  re-run (`nubifer run verify_iso --in-place` from the project checkout) is a
+  **manual follow-up to be recorded in `docs/KNOWN_ISSUES.md`**, not claimed as
+  done. Do not assert it passed.
+- **Not** touch items 1, 2, 3 or 4 of task.md, or the scripts they name
+  (`test-install-bootloader.sh`, `security-monitor.sh`, `tests/security/**`,
+  `build-iso.yml`, `scripts/security/**`). task.md puts them out of the gate's
+  reach deliberately; `configs/**` and `scripts/**` are publish triggers besides.
+- **Not** add, remove or rename any `verify-installed-disk.py` fixture or case.
+  The count stays 11; it is a regression witness for this change, and moving it
+  destroys that.
+- **Not** add `tests/security/*.sh` to the gate. task.md considered and rejected
+  that: they assert a script *contains* a string, so adding them adds checks that
+  cannot fail.
+- **Not** change the `MAP` contents, the 11 mapped paths, or the staleness
+  check. This is a guard against a future layout change, not a remapping.
+- **Not** write the real ISO's PASS up as a lie. It compared 11 files and the
+  PASS was earned; overstating it spends attention on a defect that does not
+  exist, which task.md forbids in as many words.
 
-## CLAUDE.md claims I could not confirm against the repo
+## Notes on CLAUDE.md
 
-- **`.kiro/specs/modern-cloud-auth/`** does not exist. CLAUDE.md names it twice
-  (the "Current Focus" spec pointer); `.kiro/specs/` contains only
-  `custom-linux-distro`. The pr-reviewer flagged the same thing. Nothing in this
-  plan depends on it, but the pointer is dead.
-- Every other path CLAUDE.md names that this plan relies on was verified to
-  exist: `installer/calamares/{settings.conf,modules/{bootloader,fix-dev-mounts,partition}.conf}`,
-  `scripts/grub-install-luks-wrapper.sh`, `build/build-iso.sh`,
-  `.github/workflows/build-iso.yml`, `docs/KNOWN_ISSUES.md`, `docs/fixes/`.
-- CLAUDE.md's "Testing / Quick Test Cycle" says "Push to `trunk` triggers
-  GitHub Actions build", which its own *ISO Build Policy* section contradicts
-  ("Pushes NEVER trigger ISO builds"). Not load-bearing here — this run touches
-  only `testing/**` and triggers neither — but the two sections disagree.
-- Neither `.orchestrator/task.md` nor `CLAUDE.md` carried a truncation warning,
-  so both were read in full.
+Every CLAUDE.md path I relied on was confirmed present:
+`installer/calamares/settings.conf`, `modules/bootloader.conf`,
+`modules/partition.conf`, `build/build-iso.sh`,
+`.github/workflows/build-iso.yml`, `docs/KNOWN_ISSUES.md`, `VERSION`.
+One correction, relevant because it is where a reader would look for the gate:
+CLAUDE.md's **Testing → Quick Test Cycle** still says "Push to `trunk` triggers
+GitHub Actions build". Its own **ISO Build Policy** section contradicts this —
+"Pushes NEVER trigger ISO builds" — and the policy section is the accurate one.
+Out of scope to fix here; noted so it is not read as current.
