@@ -149,6 +149,29 @@ else
 fi
 
 echo ""
+echo "── components/nubifer-cli (pytest + hypothesis) ────────────────────────"
+# ADDED 2026-12-15, reversing the exclusion recorded at :44-46 of this file and
+# in .orchestrator/project.yaml. That exclusion said the suite needs
+# typer/rich/pyyaml/hypothesis "from pip, which PEP 668 blocks on this host".
+# Both halves are now false:
+#   - typer, rich and pyyaml were already present; hypothesis was installed by
+#     hand on 2026-12-15, so nothing needs installing.
+#   - the package is a src/ layout, so it never needed installing at all.
+#     PYTHONPATH=src is enough, where CI uses `pip install -e '.[dev]'`.
+# Measured before claiming it: 29 passed in 1.64s.
+#
+# This matters beyond tidiness. components/nubifer-cli is where this project's
+# remaining FEATURE work lives (.kiro/specs/nubifer-unified-cli, 24 open tasks),
+# and until now the gate could not see any of it, so the `code` pipeline could
+# only ever be pointed at verification work.
+if (cd components/nubifer-cli && PYTHONPATH=src python3 -m pytest -q); then
+    echo "   nubifer-cli suite: PASS"
+else
+    echo "   nubifer-cli suite: FAILED"
+    status=1
+fi
+
+echo ""
 if [ "$status" -ne 0 ]; then
     echo "GATE: FAIL"
     exit 1
