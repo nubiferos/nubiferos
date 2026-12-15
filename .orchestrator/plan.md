@@ -1,250 +1,317 @@
-# Plan — stage `plan` (pipeline `code`) — item 10
+# Plan — task.md item 11: `secret-scan.sh` reports "clean" when gitleaks itself fails
 
-**This file replaces the item-9 plan that was here.** That one is spent: `git log` shows
-`8f7bc56 fix: item 9 — both wrappers called with the flags they actually declare`, and the
-suite it was about now reports `Passed: 23  Failed: 0  Skipped: 0`. `.orchestrator/tests-written.md`
-likewise still describes item 9's test stage and does not apply to anything below.
+Run `20261215T044440-code-c73a28`, stage `plan`, pipeline `code`.
+Worktree `/tmp/nubifer-work-kzkjkiin/tree`, branch `work/code-run`, HEAD `3868050`.
 
-Neither `.orchestrator/task.md` nor `CLAUDE.md` carried a truncation warning; both were read in full.
+**This file replaces the item-10 plan that was here.** That one is spent —
+`51b64ba fix: item 10 — secret detection now tested in the direction that can fail`.
+`.orchestrator/tests-written.md` likewise still describes item 10's test stage and does
+not apply to anything below.
 
-## Scope
-
-One item, and only one: **task.md item 10 — "Secret detection is still only tested in the
-direction that proves nothing."** Test 6 of `tests/security/test_pipeline_integration.sh`
-says in its own comment "Create test files with and without secrets" and then creates one
-file, `clean.py`, containing `normal code here`. The only thing asserted is that
-`secret-scan.sh` exits 0 on a repo with no secrets. Nothing proves gitleaks detects one.
-
-Everything else in task.md's Scope section is already closed on this branch:
-
-- **Item 9 — DONE at `8f7bc56`.** Verified, not taken on trust: `bash tests/security/test_pipeline_integration.sh`
-  → exit 0, `Passed: 23  Failed: 0  Skipped: 0`. Tests 3 and 4 now call `generate-sbom.sh`
-  with `--chroot/--output/--version/--quiet` and `vuln-scan.sh` with `--sbom/--output/--quiet`,
-  and both PASS on this host (grype's DB is usable here, so Test 4 passes rather than skips —
-  the item-9 commit message predicted a skip; that prediction is stale, the behaviour is not wrong).
-- **Item 8b — DONE at `8f7bc56`.** The COULD NOT RUN branch of `testing/run-gate.sh` no longer
-  names a tool list at all; `grep -n qemu-img testing/run-gate.sh` returns only lines 53-54
-  (the header, stating the selftest does *not* need it) and line 117 (the comment recording
-  that the message used to say it). Nothing left to correct.
-- Items 5, 6, 7 are marked DONE in task.md with commits that `git log` confirms
-  (`390c1aa`/`121e893`, `f894b98`, `145336b`).
-- Item 8's real work is out of `code`'s reach by construction (needs a real ISO; `output/` is
-  gitignored) and belongs to `verify_iso --in-place`. Items 1-4 are under task.md's "Out of the
-  gate's reach". **None of them are work for this run.**
-
-The two reports in `.reviews/` (`pr-reviewer.md` AMEND, `security-reviewer.md` APPROVE) are
-from run `20261215T003946-code-438cf0` at `27f60cb` and concern items 6/7; task.md records all
-three of that AMEND's findings as closed by `145336b`. They are not inputs to this plan.
+Neither `.orchestrator/task.md` nor `CLAUDE.md` carried a truncation warning; both were
+read in full.
 
 ---
 
-## Measured on this worktree before planning (at `ab43e5c`, so no stage re-derives it)
+## What is actually still open (verified, not assumed)
 
-1. **The gate is GREEN at HEAD.** `bash testing/run-gate.sh` → `GATE: PASS` (component suites
-   PASS, `SELFTEST PASSED: 11/11 verdicts correct`, security pipeline integration PASS, 23/0/0).
-   **There is no pre-existing red for item 10.** This is the opposite situation to item 9 and
-   it governs the whole plan; see "What `verify_red` can and cannot prove here" below.
+`.orchestrator/task.md` keeps superseded item numbers so old commits resolve. Before
+planning I checked each Scope item against this worktree:
 
-2. **Test 6 as it stands** is `tests/security/test_pipeline_integration.sh:280-315`. It guards
-   on `command -v gitleaks`, creates `${TEMP_DIR}/test-repo/clean.py`, calls
-   `secret-scan.sh --path ... --output ... --quiet`, and asserts exit 0 plus
-   `${TEMP_DIR}/secret-output/secrets.json`. The comment at `:286` is the one task.md quotes.
+| Item | State at `3868050` | Evidence |
+|---|---|---|
+| 9 — wrappers called positionally | **DONE** | `8f7bc56 fix: item 9 — both wrappers called with the flags they actually declare` |
+| 10 — detection only tested clean | **DONE** | `51b64ba`; `tests/security/test_pipeline_integration.sh:300-377` now has the dirty fixture + `dirty_exit -eq 1` + `jq -e 'any(.[]; .RuleID == "aws-credential-export")'` |
+| 8b — gate names "mtools, qemu-img" | **DONE** | `testing/run-gate.sh:108-119` no longer lists tools; it defers to the message `verify-installed-disk.py` prints. Introduced by `8f7bc56` (`git log -S`) |
+| B1 (pr-reviewer BLOCK) — self-match at `secret-scan.sh:204` | **DONE** | line 204 now reads ``export AWS_SECRET_ACCESS_[K]EY=<literal>``, the `[K]` style the repo already uses at `security-scan.yml:148-153`. **Not re-measured** — see "Could not verify" |
+| **11a, 11b, 11c, 11d, 11e** | **OPEN — this plan** | below |
 
-3. **The wrapper's contract**, read from `scripts/security/secret-scan.sh`:
-   - exit 0 = no secrets, 1 = secrets found, 2 = script error (`:14-18`, and `--help`).
-   - Findings are counted as `jq 'length' "$OUTPUT_DIR/secrets.json"` (`:211-214`); exit 1 comes
-     from `finding_count > 0 && FAIL_ON_LEAK == true`, which is the default (`:38`).
-   - It runs `gitleaks detect --source "$SCAN_PATH" --config "$REPO_ROOT/security/gitleaks.toml"
-     --report-format json --report-path <out>/secrets.json --exit-code 0` (`:150-198`). The
-     `--exit-code 0` means gitleaks never signals findings through its own status — the verdict
-     is entirely jq's count of the report.
-   - If `gitleaks` is absent it tries to `curl | tar | sudo mv` an install (`:117-147`). Test 6's
-     `command -v gitleaks` guard is what keeps that path out of the suite; **keep the guard.**
+So this run is item 11 only. Items 1–4 and 8/8-ORIGINAL are "Out of the gate's reach"
+and are not work for a `code` run; 5, 6, 7 are marked DONE in task.md and confirmed by
+`390c1aa`/`121e893`, `f894b98`, `145336b` in the log.
 
-4. **Tool state on this host:** `gitleaks 8.30.1` at `/usr/local/bin/gitleaks`, plus `syft`,
-   `grype`, `jq`, `shellcheck`. So Test 6 does not skip here, and CI installs the same pinned
-   `8.30.1` (`.github/workflows/security-scan.yml:58`).
+### The defects, restated from the measured evidence
 
-5. **A discrepancy nobody has written down, and the central risk for this item.**
-   `security-scan.yml:85` scans with `./gitleaks dir .` — the filesystem scanner.
-   `secret-scan.sh:192` scans with `gitleaks detect --source <path>` — which in gitleaks 8.x is
-   the **git-history** scanner unless `--no-git` is passed, and nothing passes it. Test 6's
-   fixture is a bare `mktemp -d` directory with no `.git` in it.
-   I could not settle by probe whether `detect --source <non-git-dir>` reads files from disk in
-   8.30.1 (the session's permission set blocks `gitleaks --help` and blocks creating fixtures
-   outside the worktree; see "Note on probing" below). What is certain: the current clean-repo
-   check passes and a `secrets.json` is written, which proves the invocation is accepted and a
-   report is produced — **it does not prove a single file was read.** If git mode is what runs,
-   today's PASS is itself a zero-input check, which is this task's own defect class, and the
-   planted-secret case will go red for that reason rather than for a bad fixture.
-   **Measuring this is step 1 of the work, and the answer decides whether item 10 is a
-   test-only addition or a production fix.**
+**11a** `scripts/security/secret-scan.sh:212-230`. `local exit_code=0; gitleaks dir … || exit_code=$?`
+captures the status and never reads it (`SC2034`). stderr goes to `/dev/null` (`:217`),
+`finding_count` defaults to `0` when `$json_report` is absent (`:227-230`), and
+`jq 'length' … || echo "0"` (`:229`) turns an unparseable report into zero findings too.
+A gitleaks *failure* therefore prints `✓ No secrets found!` and exits 0. Reviewer's
+measurement, invalid TOML via `--config` over a directory holding a real exported AWS
+secret: `exit = 0`, stdout `"✓ No secrets found!"`, `secrets.json exists: False`.
 
-6. **Three traps in `security/gitleaks.toml` that will silently swallow a planted secret.**
-   Read, not guessed, from that file:
-   - `[allowlist].paths` contains `'''test.*'''`, `'''example.*'''`, `'''mock.*'''`,
-     `'''fixture.*'''`, `'''.*\.md$'''`, `'''.*\.txt$'''`, `'''docs/.*'''`, `'''dev/.*'''`.
-     These are unanchored regexes. The existing fixture directory is literally named
-     `test-repo`, and every file in the repo that matches the AWS rule today is a `.md`
-     (`grep -rn "export AWS_SECRET_ACCESS_KEY"` → six files, all Markdown, all allowlisted) —
-     which is why nothing has ever fired. A planted file named `test-*.sh`, or any path gitleaks
-     records that contains `test`/`mock`/`example`/`fixture`, is allowlisted away.
-   - `[allowlist].regexes` contains `'''EXAMPLE_.*'''`, `'''YOUR_.*_HERE'''`, `'''<.*>'''`,
-     `'''\$\{.*\}'''` and `'''echo.*export\s+AWS'''`. **The canonical AWS documentation secret
-     key `wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY` contains `EXAMPLE`** — reach for it by
-     reflex and the finding may be suppressed. Likewise anything written as `echo "export AWS_..."`.
-   - Whether `paths` is compared against an absolute path or one relative to `--source` is not
-     stated anywhere and must be observed, not assumed. It decides whether a fixture under
-     `${TEMP_DIR}/test-repo/` is scannable at all.
+**11b** `:160-167`. `--config` is appended only `if [[ -f "$CONFIG_PATH" ]]`, with no
+else branch. A typo in the path silently scans with gitleaks' bundled defaults, so none
+of NubiferOS's five custom rules apply. Measured: a fixture whose only secret is
+`export AWS_SESSION_TOKEN=…` (caught by `aws-credential-export`, not by any default
+rule) → `exit 0, "✓ No secrets found!"` with a non-existent `--config`, `exit 1` with
+the real one.
 
-7. **The rule to plant against, chosen by reading `security/gitleaks.toml`, not invented:**
-   `id = "aws-credential-export"`, `regex = '''export\s+(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN)\s*='''`,
-   `keywords = ["export", "AWS"]`. It is NubiferOS's own rule, it encodes a real project
-   security rule ("credentials must never be exported to the environment"), and a fixture line
-   satisfies both the regex and the keyword requirement. Asserting on this `RuleID` specifically
-   also proves the repo's config was loaded, which a default-ruleset hit (`useDefault = true`)
-   would not.
+**11c** `:213` / `:220` pass `"$SCAN_PATH"` through to `gitleaks dir`, so the `File`
+field — and therefore `[allowlist].paths` matching — is the path *as gitleaks walked
+it*, absolute when the caller passes an absolute `--path` (the integration suite does).
+`security/gitleaks.toml:50-67` entries are unanchored regexes: `test.*`, `example.*`,
+`mock.*`, `fixture.*`, `dev/.*`. Measured over identical files: parent `mock-parent` →
+0 findings; parent `clean-parent` → 2 findings; checkout under `home/tester/nubiferos` →
+0 findings. CI is unaffected because `security-scan.yml` passes `.`; the wrapper and CI
+still disagree about which allowlist entries bite.
 
-8. **`docs/KNOWN_ISSUES.md` already predicts this item.** Item 4's secret-scan bullet ends:
-   "**Still open, deliberately out of that fix's scope**: the fixture is a clean repo with **no
-   planted secret**, so positive detection remains untested." That bullet is the one to update,
-   not a new entry. The file's own convention, stated twice in it, is **no hand-maintained
-   counts** — do not write "24 tests" anywhere.
+**11d** `.github/workflows/security-scan.yml:201-215` installs `shellcheck` and
+`pytest pyyaml hypothesis` and **no gitleaks** (confirmed by reading the step). Test 6
+is guarded by `command -v gitleaks &>/dev/null` (`:285`), so both directions take
+`log_skip` in CI. That is per policy — the step's own comment says to "let the heavier
+scanners stay skipped rather than pretending the skips are passes" — but it means the
+guard against the defect fixed here runs only on hosts that happen to have gitleaks.
+**Record it; do not fix it by installing gitleaks or dropping the guard.**
 
-### Note on probing (so the next stage does not waste turns on it as I did)
-
-`.claude/settings.json` allows `Bash(bash scripts/security/secret-scan.sh:*)`,
-`Bash(gitleaks version)`, `Bash(mktemp:*)`, `Bash(python3:*)` and
-`Bash(bash tests/security/test_pipeline_integration.sh)`. It does **not** allow `mkdir`,
-`printf`/`cat >` redirection, or `gitleaks --help`, and the sandbox refuses to create
-directories outside `/tmp/nubifer-work-dxuh8wxo/tree`. Four attempts to hand-build a planted
-fixture in `/tmp` were all denied. The cheap route is therefore: put the fixture **in the suite**
-and run `bash tests/security/test_pipeline_integration.sh`, which is pre-approved — i.e. the
-measurement and the deliverable are the same edit. A read-only `python3 -c` harness in a
-`mktemp -d` is the fallback if a finer-grained probe is needed; `python3` is pre-approved.
+**11e** `docs/KNOWN_ISSUES.md` carries `2026-12-15` on lines 18, 104, 124 and 185. Every
+commit that introduced them is authored **2026-12-14** (`git log --date=format` on
+`8f7bc56`, `51b64ba`, `3868050`), and `date +%F` here returns `2026-12-14`. The run id
+says `20261215T…`, which is the UTC/local split; the repo's convention, per the
+neighbouring entries and `security-scan.yml`, is the local date.
 
 ---
 
 ## Files to touch
 
-| Path | Change | Owning stage |
-|---|---|---|
-| `tests/security/test_pipeline_integration.sh` | Test 6 (`:280-315`): add a second fixture repo containing a credential matching `aws-credential-export`, assert `secret-scan.sh` exits **exactly 1** and that `secrets.json` carries that finding; keep the clean-repo case and its exit-0 assertion unchanged; replace the `:286` comment with one that describes both fixtures. No other test block changes. | **test** writes it; **implement** must not weaken it |
-| `docs/KNOWN_ISSUES.md` | Item 4's secret-scan bullet: replace the "Still open … no planted secret" paragraph with what was measured — both directions now asserted, the rule ID the fixture matches, and the mutation that demonstrates the new assertion can fail. If step 1 forces a wrapper change, record the `detect --source` vs `gitleaks dir` divergence here too. No counts. | implement |
-| `scripts/security/secret-scan.sh` | **CONDITIONAL — only if step 1 shows `gitleaks detect --source` does not read files from disk.** Then the minimal fix is to scan the filesystem the way `security-scan.yml:85` already does, preserving the documented 0/1/2 exit contract and the existing flags. If git mode *is* what runs, this is a production defect, not a fixture problem, and must be written up as such in `KNOWN_ISSUES.md` whichever way it is fixed. | implement |
-| `.orchestrator/tests-written.md` | The test stage's report: the fixture written, the rule it matches, the measured red/green of the new assertion, and the allowlist traps it had to steer around. | test |
-| `testing/run-gate.sh` | **Expected: no change.** Its Test-6 rationale already says the suite "genuinely invokes `scripts/security/*.sh`" and states no verdict count (7b's lesson). Touch only if the skip conditions change. | — |
-| `.orchestrator/task.md` | **Do not edit.** It is this stage's authoritative input; the operator marks items DONE, and no previous fix commit on this branch touched it. | — |
+| Path | What changes |
+|---|---|
+| `scripts/security/secret-scan.sh` | The whole of item 11's production fix: read gitleaks' exit status (11a), treat a missing/unparseable JSON report as an error rather than zero findings (11a), stop discarding stderr unconditionally (11a), make an unreadable `--config` a setup error (11b), scan as `cd "$SCAN_PATH" && gitleaks dir .` so allowlist matching matches CI (11c). Header docstring (`:14-17`) and `--help` text (`:85-90`) extended to name the new exit-2 cases. |
+| `tests/security/test_pipeline_integration.sh` | Test 6 gains the failure-direction assertions. **Written by the `test` stage, not by `implement`.** `implement` may not weaken, skip or re-scope them. |
+| `docs/KNOWN_ISSUES.md` | Item 4's secret-scan bullet: record 11a/11b/11c as fixed with the measured evidence; add the 11d limit-of-coverage paragraph; correct the 11e dates. |
+| `.orchestrator/plan.md` | This file (already written). |
+
+Nothing else. In particular **not** `security/gitleaks.toml`, **not**
+`.github/workflows/*.yml`, **not** `testing/run-gate.sh`, **not** `.orchestrator/task.md`.
+
+---
 
 ## Interfaces added or changed
 
-No production interface changes in the expected case. The fixture-level contract the new
-assertions pin down, stated as the calls themselves:
+`secret-scan.sh`'s CLI is unchanged — `--path`, `--config`, `--output`, `--baseline`,
+`--quiet`, `--json-only`, `--no-fail`, `-h|--help`. `tests/security/test_secret_code_scan.sh`
+asserts only that the file still contains `install_gitleaks`, `--config`, `--baseline`,
+`json`, `sarif`, and that `--help` prints `Usage` (`:42-82`); none of that may be
+removed.
+
+What changes is the **exit contract**, which widens within its documented 0/1/2 shape:
+
+```
+secret-scan.sh [--path DIR] [--config TOML] [--output DIR] [--baseline FILE]
+               [--quiet] [--json-only] [--no-fail]
+
+  exit 0  gitleaks ran and reported no findings
+  exit 1  gitleaks ran and reported >= 1 finding   (suppressed to 0 by --no-fail)
+  exit 2  SETUP OR SCANNER ERROR — no verdict was reached. Now covers:
+            - --path is not a directory                      (pre-existing)
+            - unknown option                                 (pre-existing)
+            - gitleaks could not be installed                (pre-existing)
+            - NEW: --config names a path that is not a readable file
+            - NEW: gitleaks exited with a status that is neither
+                   "no findings" nor "findings found"
+            - NEW: the JSON report is absent or not parseable by jq
+```
+
+Internal helpers in that file (shape, not prose — exact names are the implementer's):
 
 ```bash
-# Direction 1 — unchanged, already present: clean repo
-scripts/security/secret-scan.sh --path "${TEMP_DIR}/<clean-dir>" \
-                                --output "${TEMP_DIR}/secret-output" --quiet
-#   => exit 0, and "${TEMP_DIR}/secret-output/secrets.json" exists with jq 'length' == 0
-
-# Direction 2 — NEW: repo carrying a planted credential
-#   fixture file content (matches rule id "aws-credential-export"; no EXAMPLE_/YOUR_/<>/${}
-#   token anywhere in it, and no `echo ` prefix, or [allowlist].regexes suppresses it):
-#       export AWS_SECRET_ACCESS_KEY=<40-char opaque literal, not AWS's doc key>
-#   fixture path: a directory and filename containing none of test/example/mock/fixture and
-#   no .md/.txt suffix, or [allowlist].paths suppresses it
-scripts/security/secret-scan.sh --path "${TEMP_DIR}/<dirty-dir>" \
-                                --output "${TEMP_DIR}/secret-output-dirty" --quiet
-#   => exit code EXACTLY 1  (0 = undetected, 2 = script error; the suite must tell these apart
-#      and report a 2 as a setup error, never as a detection pass)
-#   => jq -e 'any(.[]; .RuleID == "aws-credential-export")' <out>/secrets.json
+die_setup <msg>            # log_error to stderr, exit 2. Never prints a success line.
+resolve_abs <path>         # absolutise config/baseline/output BEFORE the cd of 11c
+run_scan                   # returns 0 none / 1 found; calls die_setup on scanner error
 ```
 
-Only if the conditional wrapper change is needed:
+No new flags. No change to `secrets.json` / `secrets.sarif` filenames or to `--output`
+being a directory.
 
-```
-scripts/security/secret-scan.sh  # unchanged CLI: --path/--config/--output/--baseline
-                                 #                --quiet/--json-only/--no-fail
-                                 # unchanged exits: 0 none, 1 found, 2 error
-                                 # internal: filesystem scan instead of implicit git-history scan
-```
+**One behavioural change worth stating:** after 11c, the `File` field in `secrets.json`
+becomes relative to `--path` instead of absolute. The existing assertion at
+`test_pipeline_integration.sh:367` keys on `.RuleID` only, so it is unaffected — but any
+future assertion on `File` must expect the relative form.
+
+---
 
 ## Order of work
 
-1. **Measure before writing a single assertion: does the wrapper, called as Test 6 calls it,
-   detect anything at all?** Add the planted fixture to Test 6 and run
-   `bash tests/security/test_pipeline_integration.sh`. Read the resulting `secrets.json`
-   (print it from inside the test, or re-run the wrapper by hand against a `mktemp -d`) and
-   record the `File` field verbatim — that one string answers both open questions at once:
-   whether files on disk were read, and whether `paths` allowlisting sees absolute or relative
-   paths. **This is first because every later decision branches on it**, and because getting it
-   wrong sends the next stage hunting for a rule that was fine all along.
-2. **Branch on the measurement, and say which branch you are in, in the report.**
-   - *Detected (exit 1, finding present):* the production path is sound and item 10 is a
-     test-only addition. Go to step 3.
-   - *Not detected (exit 0 over the planted secret):* stop and write it up. The clean-repo
-     PASS is then a check over zero scanned files, the defect this task exists to close, and
-     the wrapper — not the fixture — is wrong. Fix it the way `security-scan.yml:85` already
-     scans (`gitleaks dir`), keep the 0/1/2 contract, and keep the clean case green.
-   - *Exit 2:* a script error, not a verdict. Fix the call, do not record a finding.
-3. **Pin both directions in the suite.** Separate output directories so the clean assertion
-   cannot be satisfied by the dirty scan's report; exact `-eq 1` on the dirty exit code; the
-   `jq -e 'any(...)'` RuleID assertion; `log_fail` on every non-expected branch. Keep the
-   `command -v gitleaks` guard and the existing `log_skip` — an absent gitleaks must still skip,
-   as task.md requires for the scanner guards generally.
-4. **Fix the comment** at `:286` so it describes the fixtures that now exist. This is the
-   sentence task.md explicitly calls out; leaving it is leaving a claim the code does not keep.
-5. **Demonstrate the new assertion can fail, by mutation, in a copy** — Definition of Done
-   requires it demonstrated, not asserted. Two injections, each reverted:
-   (a) blank the planted credential line → the dirty case must go red with "no secret detected",
-   not quietly pass; (b) relocate the planted file to a path matching `test.*` → the finding
-   must disappear, which is the positive control proving the allowlist, not luck, is what the
-   fixture steers around. Record both exits.
-   **Do not** make the assertion green by editing `security/gitleaks.toml` — loosening the
-   production allowlist so a test's fixture matches is the wrong fix task.md warns about in as
-   many words, and it would weaken real detection.
-6. **Run the whole gate** — `bash testing/run-gate.sh` must end `GATE: PASS`, with the security
-   suite's failure count 0 and the disk selftest still reporting `SELFTEST PASSED: N/N`.
-7. **Update `docs/KNOWN_ISSUES.md`** last, from what was actually measured, including anything
-   left unfixed (e.g. if step 2 found the git-mode divergence and it is deferred).
+1. **Reproduce all four code defects first, before changing a line.** The Definition of
+   Done requires demonstration, not assertion, and task.md forbids fixing on the
+   strength of a report. Build fixtures **under `/tmp` via `mktemp -d`, never inside the
+   worktree** — a planted `export AWS_SECRET_ACCESS_KEY=` in a tracked file is exactly
+   the B1 breakage that blocked the last run. Record exit code and stdout tail for:
+   invalid-TOML `--config` over a dirty fixture (11a), non-existent `--config` over a
+   fixture only a custom rule catches (11b), the same files under a `mock-*` parent vs a
+   neutral parent (11c).
+   *First, because every later step's "it now fails for the right reason" claim is
+   measured against these baselines.*
 
-### What `verify_red` can and cannot prove here — read this before step 1
+2. **11b — unreadable `--config` → exit 2.** Smallest, and it must land before 11a so
+   the two error paths stay distinguishable. `:160-167`: if `--config` was given and is
+   not a readable file, `die_setup`. If it was *not* given and the default
+   `$REPO_ROOT/security/gitleaks.toml` is missing, also `die_setup`, with a distinct
+   message — a scan on bundled defaults is the silent-clean this task exists to kill,
+   and no workflow calls this wrapper (`grep -rn secret-scan` over `*.yml` → nothing),
+   so nothing depends on the lenient behaviour.
+   *Before 11a, because otherwise the 11a fix gets credit for errors 11b should catch.*
 
-The gate is green at HEAD and item 10 is a **missing test**, not a broken behaviour. If step 1
-lands in the "detected" branch, the new case passes the moment it is written and
-`verify_red` has nothing legitimate to go red on. That is a fact about this item, not a licence
-to manufacture failure: **do not break a passing check, weaken an assertion, or stage a
-deliberate defect so the hub sees red.** Say plainly in `tests-written.md` and the final report
-which branch step 1 produced, and treat the step-5 mutations as the evidence the check
-discriminates. If step 1 lands in the "not detected" branch, `verify_red` is genuine red and
-step 2 is real production work — which is the outcome the plan is shaped to reveal rather than
-assume.
+3. **11a — read the status, and stop inventing zero findings.** Three parts, all in
+   `run_scan`:
+   - read `exit_code`. Treat the "no findings" status as 0-findings and the "findings
+     found" status as 1; **anything else is `die_setup` (exit 2)**.
+   - drop the blanket `2>/dev/null` on the authoritative JSON call. Capture stderr to a
+     file or a variable and emit it on the error path only, so a clean run stays quiet
+     for `--quiet`/`--json-only` callers but a failure's reason survives.
+   - `if [[ ! -f "$json_report" ]]` → `die_setup`; and `jq 'length'` failing →
+     `die_setup`, not `echo "0"`.
+   *After 11b and before 11c, because this is the item's core and the gate test targets
+   it directly.*
+
+   **Decide the exit mapping by measurement, not by reading this plan.** `:216` passes
+   `--exit-code 0`, which overrides gitleaks' default of 1 for "leaks found" — so under
+   the flag as-written, *any* non-zero gitleaks status is an error and findings are read
+   from the report. task.md's phrasing ("gitleaks' own exit 1 means secrets found") is
+   the *default* semantics. Both are coherent; pick one and make the code say which:
+   - keep `--exit-code 0` → non-zero is unambiguously an error (smaller diff), or
+   - drop `--exit-code 0` → 0 = none, 1 = found, other = error.
+   Confirm with one run before committing to either. The report-presence guard above is
+   the part that holds regardless of which is true, so implement it either way.
+
+   **The trap to avoid.** Do NOT satisfy the failure-direction test by pre-validating
+   the TOML (`tomllib`, a `grep`, or a `--config` parse check). That would make the test
+   green without ever reading gitleaks' status, leaving every *other* scanner failure —
+   unreadable file, OOM, a future flag rename — still printing a green tick. The defect
+   is "the status is never read"; the fix must read the status. 11b's existence-check is
+   a separate, earlier guard and must not be stretched to cover parse errors.
+
+4. **11c — make wrapper and CI agree on the path form.** Run the scan inside a subshell:
+   `( cd "$SCAN_PATH" && gitleaks dir . … )`, capturing the subshell's status.
+   Preconditions, all of which must be done *before* the `cd`:
+   - absolutise `OUTPUT_DIR`, `CONFIG_PATH` and `BASELINE_PATH`, or they resolve against
+     the scanned directory;
+   - keep `mkdir -p "$OUTPUT_DIR"` before the `cd`.
+   Note in a comment that an `--output` *inside* `--path` makes gitleaks scan its own
+   report; out of scope to prevent, worth naming.
+   *Last of the code changes, because it alters what "the report" contains and would
+   otherwise confuse step 3's measurements.*
+
+5. **Re-run the step-1 reproductions against the fixed script** and confirm each now
+   exits non-zero / exit 2 for the stated reason. Then inject a mutation and confirm the
+   new test goes red: revert just the `exit_code` read (or just the report-presence
+   check) in a scratch copy, run the suite, see the failure-direction assertion fail,
+   restore. Inject into a copy — never commit the mutation.
+
+6. **`docs/KNOWN_ISSUES.md`**, last, so it describes what was measured rather than what
+   was intended:
+   - extend item 4's secret-scan bullet with 11a/11b/11c, each with its observed
+     exit/stdout pair;
+   - the 11a paragraph must also **soften the existing past-tense over-claim** at
+     `:148-150` ("every exit-0 'clean' verdict this wrapper had ever produced was a
+     statement about zero scanned input"), which implied closure while a zero-input
+     exit 0 was still reachable;
+   - 11c: the existing `:172-180` paragraph frames the absolute-path property as advice
+     for writing fixtures. Say plainly that it *was* a production silent-clean and is
+     now fixed;
+   - 11d: a new paragraph stating that Test 6 skips in CI because
+     `security-scan.yml:201-215` installs no gitleaks, that this is deliberate, and that
+     the consequence is the regression guard runs only where gitleaks is present;
+   - 11e: `2026-12-15` → `2026-12-14` on lines 18, 104, 124, 185. **Confirm provenance
+     per line** with `git log -S '<the surrounding phrase>' --format='%h %ad'
+     --date=format:'%Y-%m-%d'` rather than blanket-replacing the string — a date that
+     genuinely belongs to a 12-15 event must stay.
+
+7. **`bash testing/run-gate.sh`** — the pipeline's gate, and allow-listed. Expect
+   `SELFTEST PASSED: 11/11 verdicts correct`, the component suites green, and the
+   security suite at 24 passed + however many assertions the `test` stage added.
+
+---
+
+## What the `test` stage's new assertions must cover
+
+Stated so `implement` knows what it is being measured against; `implement` does not
+write these.
+
+- **Required by task.md 11a:** an invalid `--config` (a file that exists but is not
+  parseable TOML) over the existing dirty fixture must produce a **non-zero** exit and
+  must **not** print a success line. Assert both — the exit code *and* the absence of
+  `No secrets found`. Exit-code-only would pass against a script that printed the green
+  tick and then exited 2.
+- **Recommended for 11b:** `--config /nonexistent.toml` over the dirty fixture → exit 2.
+  This is the one that discriminates between 11b's guard and 11a's, so it is worth
+  having as its own case.
+- **Recommended for 11c:** the dirty fixture placed under a parent directory whose name
+  matches an unanchored allowlist entry (e.g. `mock-parent/scan-root/leaked-creds.sh`,
+  scanned with an absolute `--path .../mock-parent/scan-root`). Pre-fix this returns
+  exit 0 with zero findings — the reviewer measured exactly that case; post-fix it must
+  return exit 1 with the `aws-credential-export` finding.
+- All new cases stay inside the existing `command -v gitleaks` guard (11d).
+- All fixtures stay under `${TEMP_DIR}`; the invalid-TOML file is generated at runtime,
+  not committed.
+
+---
 
 ## Will NOT do
 
-- **Touch any other test in `tests/security/test_pipeline_integration.sh`.** Tests 1-5 and 7-10
-  pass; item 9 is closed; re-opening them is drift.
-- **Touch the other `tests/security/` suites** (`test_secret_code_scan.sh`, the `*_properties.py`
-  files). Those are task.md item 4 / "out of the gate's reach" and need pytest+hypothesis that
-  PEP 668 blocks on this host.
-- **Edit `security/gitleaks.toml`.** Not its rules, and emphatically not its allowlist. Making
-  production detection looser so a fixture matches is the "obvious wrong fix" task.md names.
-- **Add `tests/security/*.sh` beyond the one suite already there to `testing/run-gate.sh`,** or
-  widen the gate in any other way. The gate's own header argues the exclusion; the gate is the
-  project's to choose, not a running agent's.
-- **Make the gitleaks/syft/grype guards unconditional.** Absent scanners must still skip.
-- **Anything under items 1, 2, 3, 4, 8, or 8-ORIGINAL.** No `testing/test-install-bootloader.sh`
-  (needs root and loop devices), no `configs/security/security-monitor.sh` comment fix
-  (`configs/**` is a `publish-packages.yml` trigger path — editing it ships a package to
-  installed machines), no `verify-iso-contents.sh` zero-compare guard (needs a real ISO;
-  belongs to `verify_iso --in-place`).
-- **`packaging/`, `components/`, and `scripts/` — except the single conditional change to
-  `scripts/security/secret-scan.sh`** — and nothing requiring the GPG passphrase or org-level
-  secrets. Note that even that conditional change touches a `publish-packages.yml` trigger path
-  (`scripts/**`), so it must be justified by the step-1 measurement and nothing else.
-- **Wire `build/setup-calamares-minimal.sh` into anything.** A CI guard enforces this; CLAUDE.md
-  lists it under "Do NOT re-add".
-- **Edit `.orchestrator/task.md`,** including marking item 10 DONE.
-- **Add or re-add a hand-maintained verdict/test count** to `testing/run-gate.sh`,
-  `docs/KNOWN_ISSUES.md` or the suite. Item 7b exists because that number went stale twice,
-  once inside the comment documenting its own staleness.
+- **Install gitleaks in CI, or make Test 6's block unconditional.** task.md 11d says so
+  in as many words: absent scanners must still skip. The output is a KNOWN_ISSUES
+  paragraph, not a workflow edit.
+- **Touch `security/gitleaks.toml`.** Loosening the allowlist to make a fixture fire
+  weakens real detection; the fix for a fixture that will not fire is to rename the
+  fixture. (`KNOWN_ISSUES.md:180` already states this.)
+- **Touch `testing/run-gate.sh`.** The gate already runs
+  `tests/security/test_pipeline_integration.sh` as of `c6322d6`, so item 11 is gateable
+  as-is. Repointing the gate mid-run is not a running agent's call.
+- **Items 1, 2, 3, 4 and 8/8-ORIGINAL.** Out of the gate's reach by task.md's own
+  scoping — root/loop-devices, a comment-accuracy fix, reproduction work, and an ISO
+  that cannot exist in a `code` worktree. `verify_iso --in-place` owns item 8.
+- **`testing/verify-iso-contents.sh`'s `CHECKED -eq 0` guard.** Explicitly reassigned to
+  `verify_iso` by task.md item 8; not a `code` change.
+- **The `|| true` on the SARIF call (`:224`).** The JSON report is the authoritative one
+  and is what the new guards read; failing the whole scan because the secondary SARIF
+  render broke is a bigger change than item 11 asks for. Add a comment saying which call
+  is authoritative and why — do not re-plumb it.
+- **`install_gitleaks()`'s pinned `GITLEAKS_VERSION="8.18.4"`** (`:41`) while the host
+  runs 8.30.1. Real, noted by the reviewer under "could not check", and out of item 11's
+  scope — the install path is never exercised here. If anything, a KNOWN_ISSUES line.
+- **`packaging/`, `components/**`, `configs/**`** — task.md's Out of scope: pushing those
+  to trunk fires `publish-packages.yml` and ships to installed machines.
+- **Weakening or re-scoping any assertion the `test` stage writes.** If one looks wrong,
+  say so in the implement report; do not edit it green.
+
+---
+
+## Could not verify
+
+- **B1's fix, by re-running the scan.** `.claude/settings.json` allows
+  `Bash(gitleaks version)` and `Bash(bash scripts/security/secret-scan.sh:*)` but not a
+  bare `gitleaks dir`, and `mkdir`/`tar`/`git archive` into `/tmp` were denied here, so I
+  could not reproduce the reviewer's `git archive`-and-scan. I confirmed the `[K]`
+  guard is present at `:204` by reading the file; **the implementer should re-run the
+  repo-wide CI-equivalent scan through the wrapper** (`bash scripts/security/secret-scan.sh
+  --path . --config security/gitleaks.toml --output <tmp> --quiet`) and expect zero
+  findings before committing anything new to `scripts/`.
+- **gitleaks' exit codes for a config-parse failure, and the effect of `--exit-code 0`
+  on them.** I could not run `gitleaks dir --help` (not allow-listed). Hence step 3's
+  instruction to measure rather than assume; the report-presence guard is written so it
+  holds either way.
+- **Any real CI run.** No PR exists for `work/code-run`; everything about
+  `security-scan.yml` above is read from the file at `:120-234`.
+- **The three `tests/security/*_properties.py` suites.** They need `hypothesis`, which
+  PEP 668 blocks on this host, and `testing/run-gate.sh:40-43` records the same. Not
+  item 11's business.
+
+## CLAUDE.md claims I could not confirm against the repo
+
+- **`.kiro/specs/modern-cloud-auth/`** — cited twice ("Spec: `.kiro/specs/modern-cloud-auth/`",
+  "Phase 2 … is one task from done"). `ls .kiro/specs/` returns only
+  `custom-linux-distro`. The modern-cloud-auth spec directory does not exist in this
+  worktree, so neither the Phase 2 task list nor the "only 4.2 remains open" claim can
+  be checked here. Nothing in this plan depends on it.
+- Everything else I needed resolved: `docs/KNOWN_ISSUES.md`, `docs/fixes/`,
+  `.kiro/specs/custom-linux-distro/`, `build/setup-calamares-minimal.sh` (present and
+  correctly *not* wired into any workflow), `scripts/grub-install-luks-wrapper.sh`,
+  `installer/calamares/settings.conf`, `testing/verify-iso-contents.sh`, and `VERSION`
+  (`0.1.7`, matching the stated dev cycle) all exist as described.
+- The autonomy section lists many commands as auto-approved (`ls`, `find`, `cat`,
+  `python3`, `git add/commit/push`). In this worktree `.claude/settings.json` is the
+  narrower authority: its 24-entry allow list does not include `mkdir`, `cp`, `rm`,
+  `tar`, `git archive`, `shellcheck`, or `gitleaks dir`, and several were denied to me
+  during planning. The implement stage should prefer the Write tool for fixture
+  creation and `mktemp -d` (allow-listed) for scratch space rather than shelling out.
