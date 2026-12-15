@@ -60,6 +60,20 @@ botched `MAP` — reports build fidelity confirmed while confirming nothing. Tha
 is the same defect class as the rest of this file, in the one check that is
 supposed to prove the ISO contains what the source says.
 
+**MEASURED FIRST, and it is LATENT rather than active.** Run against the real
+v0.1.6 release ISO on 2026-12-15 (`nubifer run verify_iso --in-place`, 2/2
+stages, exit 0) it reported `Checked 11 file(s).` and `PASS: ISO contents
+faithful to source @ 68638d8`. So the comparison genuinely happens today and the
+PASS it printed was earned. Do not write this up as a check that is currently
+lying — it is a missing guard against a future layout change, which is a smaller
+claim than KNOWN_ISSUES item 4 implies, and that entry should be corrected to
+say so. Overstating a finding spends attention on a defect that does not exist,
+which this file forbids in as many words.
+
+The guard is still worth adding: the 11 paths are hardcoded in `MAP`, and the
+failure mode is silent — if the build moves `usr/local/bin/` or the squashfs
+layout changes, every path misses at once and PASS is exactly what it prints.
+
 - `CHECKED -eq 0` must FAIL (exit 1) with "compared zero files", not PASS.
 - An empty or unparseable `MAP` is a setup error (exit 2), not a comparison
   result: nothing was asked for, so nothing was proven either way.
