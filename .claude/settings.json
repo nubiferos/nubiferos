@@ -13,6 +13,8 @@
       "Bash(python3:*)",
       "Bash(bash testing/run-gate.sh)",
       "Bash(bash testing/run-component-tests.sh)",
+      "Bash(bash tests/security/test_pipeline_integration.sh)",
+      "Bash(grype db status)",
       "Bash(git symbolic-ref --short refs/remotes/origin/HEAD)",
       "Bash(git rev-parse:*)",
       "Bash(git merge-base:*)",
