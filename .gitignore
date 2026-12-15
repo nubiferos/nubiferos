@@ -75,3 +75,11 @@ testing/**/OVMF_VARS*.fd
 testing/**/*.qcow2
 testing/**/*.iso
 testing/**/serial*.log
+
+# Hypothesis caches its example database and unicode tables beside the suite it
+# runs. A nubifer run committed 199 of them (197 under .hypothesis/constants)
+# along with three real source files, because the orchestrator commits whatever
+# a stage produced. The hub has since narrowed its staging (nubifer-agents
+# cf446c7); this is the belt-and-braces half, and it belongs here regardless
+# because a human running pytest locally generates the same cache.
+.hypothesis/
