@@ -22,7 +22,7 @@
 # boot test takes. A project pipeline overrides a hub one of the same name, so it is
 # deliberately NOT called `code` — that would freeze a copy of the hub's `code` here and
 # this repo would stop receiving hub fixes to it.
-pipelines: [code, refine, verify_iso]
+pipelines: [code, refine, verify_iso, coverage]
 
 vars:
   # ---- required by the `code` pipeline ----------------------------------------------
@@ -31,6 +31,25 @@ vars:
   task_file:            .orchestrator/task.md
                         # what the work is; read at the plan stage. Committed, because
                         # a run reads committed state from a worktree.
+  coverage_command:     bash testing/measure-coverage.sh
+                        # Required by the `coverage` pipeline (hub 0c50f31), which exists
+                        # because of this project: of 86 open spec tasks exactly ONE was
+                        # drivable by `code`, and a `code` run wrote a 355-line regression
+                        # guard it then could not deliver, because verify_red found the
+                        # suite already green.
+                        #
+                        # Prints covered STATEMENTS, not a test count. The hub ships the
+                        # comparator and lets the project choose the number, and
+                        # coverage.yaml's header is blunt that a count "can be satisfied by
+                        # one worthless `def test_x(): pass`". With 15+ queued tasks of this
+                        # shape, a count would move the real decision onto `review`, and a
+                        # reviewer's opinion is not a gate.
+                        #
+                        # Scope is components/nubifer-cli, the component whose suite the
+                        # gate already runs. Needs python3-coverage from apt; absent, the
+                        # script exits 2 rather than printing a number, because a
+                        # measurement that did not run must not be reported as one.
+
   test_command:         bash testing/run-gate.sh
                         # The component suites AND verify-installed-disk.py
                         # --selftest, as one command, because `test_command` is
