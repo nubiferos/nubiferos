@@ -7,6 +7,7 @@ from rich.console import Console
 
 from nubifer_cli import __version__
 from nubifer_cli.cmd import workspace, creds, scan, dashboard, version, config
+from nubifer_cli.completion import NubiferTyperGroup
 
 console = Console()
 
@@ -15,6 +16,8 @@ app = typer.Typer(
     help="NubiferOS Unified CLI - Manage workspaces, credentials, and security",
     no_args_is_help=True,
     rich_markup_mode="rich",
+    cls=NubiferTyperGroup,
+    add_completion=True,
 )
 
 
