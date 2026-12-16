@@ -83,3 +83,12 @@ testing/**/serial*.log
 # cf446c7); this is the belt-and-braces half, and it belongs here regardless
 # because a human running pytest locally generates the same cache.
 .hypothesis/
+
+# Run artifacts from `nubifer run`, regenerated every run. Committing them is
+# actively harmful: a run builds its worktree from committed state, so a stale
+# review from a PREVIOUS run reappears and the review gate counts it as a current
+# finding. That happened on 2026-12-16 -- a creds coverage run was blocked on a
+# critical from run 20261215T035303-code-eabd70 about a file it never touched,
+# already fixed at HEAD. The repair round correctly identified it as stale and
+# APPROVED; the gate still counted it.
+.reviews/
