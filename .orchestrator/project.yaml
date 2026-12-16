@@ -31,7 +31,20 @@ vars:
   task_file:            .orchestrator/task.md
                         # what the work is; read at the plan stage. Committed, because
                         # a run reads committed state from a worktree.
-  coverage_command:     bash testing/measure-coverage.sh
+  coverage_command:     -- bash testing/measure-coverage.sh
+                        # The leading `--` is a WORKAROUND for a hub bug, not a typo.
+                        # coverage.yaml:55 and :88 build
+                        #   expect --measure <file> ${coverage_command}
+                        # with no `--` separator, while expect's own usage is
+                        #   expect --measure <file> -- <command>
+                        # Reproduced at a clean hub (0c50f31), both ways, and it fails for
+                        # a single-token command too, so the pipeline cannot work for ANY
+                        # project as shipped:
+                        #   no  --  -> exit 2, prints usage
+                        #   with -- -> "expect: baseline 38 recorded", exit 0
+                        # Putting the separator in this value makes the substituted command
+                        # correct. Remove the `--` once the hub supplies it, or the stage
+                        # will see a doubled separator.
                         # Required by the `coverage` pipeline (hub 0c50f31), which exists
                         # because of this project: of 86 open spec tasks exactly ONE was
                         # drivable by `code`, and a `code` run wrote a 355-line regression
