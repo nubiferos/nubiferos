@@ -31,37 +31,27 @@ vars:
   task_file:            .orchestrator/task.md
                         # what the work is; read at the plan stage. Committed, because
                         # a run reads committed state from a worktree.
-  coverage_command:     -- bash testing/measure-coverage.sh
-                        # The leading `--` is a WORKAROUND for a hub bug, not a typo.
-                        # coverage.yaml:55 and :88 build
-                        #   expect --measure <file> ${coverage_command}
-                        # with no `--` separator, while expect's own usage is
-                        #   expect --measure <file> -- <command>
-                        # Reproduced at a clean hub (0c50f31), both ways, and it fails for
-                        # a single-token command too, so the pipeline cannot work for ANY
-                        # project as shipped:
-                        #   no  --  -> exit 2, prints usage
-                        #   with -- -> "expect: baseline 38 recorded", exit 0
-                        # Putting the separator in this value makes the substituted command
-                        # correct. Remove the `--` once the hub supplies it, or the stage
-                        # will see a doubled separator.
-                        # Required by the `coverage` pipeline (hub 0c50f31), which exists
-                        # because of this project: of 86 open spec tasks exactly ONE was
-                        # drivable by `code`, and a `code` run wrote a 355-line regression
-                        # guard it then could not deliver, because verify_red found the
-                        # suite already green.
-                        #
-                        # Prints covered STATEMENTS, not a test count. The hub ships the
-                        # comparator and lets the project choose the number, and
-                        # coverage.yaml's header is blunt that a count "can be satisfied by
-                        # one worthless `def test_x(): pass`". With 15+ queued tasks of this
-                        # shape, a count would move the real decision onto `review`, and a
+  coverage_command:     bash testing/measure-coverage.sh
+                        # Required by the `coverage` pipeline. Prints covered STATEMENTS,
+                        # not a test count: the hub ships the comparator and lets the
+                        # project choose the number, and coverage.yaml's header is blunt
+                        # that a count "can be satisfied by one worthless
+                        # `def test_x(): pass`". With 15+ queued tasks of this shape, a
+                        # count would move the real decision onto `review`, and a
                         # reviewer's opinion is not a gate.
                         #
-                        # Scope is components/nubifer-cli, the component whose suite the
-                        # gate already runs. Needs python3-coverage from apt; absent, the
-                        # script exits 2 rather than printing a number, because a
-                        # measurement that did not run must not be reported as one.
+                        # Statements rather than percentage because the `test` stage
+                        # authors tests only, so the denominator does not move during a
+                        # run; an integer cannot round a small genuine gain down to an
+                        # unchanged percentage.
+                        #
+                        # Scope is components/nubifer-cli, whose suite the gate already
+                        # runs. Needs python3-coverage from apt; absent, the script exits 2
+                        # rather than printing a number.
+                        #
+                        # The leading `--` workaround is GONE: the hub supplies the
+                        # separator itself as of coverage.yaml:55,88. Leaving it would give
+                        # the stage a doubled separator.
 
   test_command:         bash testing/run-gate.sh
                         # The component suites AND verify-installed-disk.py
