@@ -49,7 +49,31 @@ test-author that spent its turn budget on `fakeroot` and `unshare -r` trying to
 fake root in order to reach a prompt that is unreachable by design —
 `extract-debian.sh:21` requires root before the prompt is ever evaluated.
 
-## What was salvageable
+## The 355-line test: recovered, inspected, and NOT landed
+
+Recovered 2026-12-16 from unreachable commit `ad0e607` — a retried queue item
+deletes and recreates `work/<item>`, so attempt 4 destroyed attempt 2's work.
+`git fsck --unreachable` still had it. It will vanish at the next `git gc`.
+
+It does not pass: **3 passed, 4 failed**, and the failures are instructive.
+
+    XX FAIL: download-debian.sh: NON_INTERACTIVE unset + stdin /dev/null
+             did not reach the non-interactive branch (rc=127)
+
+All four failures are `rc=127` — command not found. That is a SETUP failure, and
+the test reports it as an assertion failure: "did not reach the non-interactive
+branch". A missing dependency and a broken guard produce the same red line.
+
+That is the exact defect this repo's task list exists to remove, in a test
+written to guard against it. So it is not landed — adding a permanently-red check
+whose message misattributes its own cause would make the gate worse.
+
+Salvageable if someone wants it: the idea is sound and the three passing
+assertions are real. It needs the 127 diagnosed, and a setup failure separated
+from a verdict (exit 2, not a FAIL line). Until then it is a 355-line sketch, not
+a guard.
+
+## What was salvageable at the time
 
 The `test` stage wrote `testing/test-noninteractive-prompts.sh` (355 lines) on
 branch `work/code-task_file-.orchestrator/tasks/build-noninteractive-prom`. As a
