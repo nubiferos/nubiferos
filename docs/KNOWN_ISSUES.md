@@ -12,6 +12,69 @@ This document tracks known bugs, issues, and planned fixes for NubiferOS.
 
 ## Active Issues
 
+### 🟡 HIGH: credential-manager — 575 Statements of Dead Code, and the Shipped Executable Is 52% Covered
+**Status**: OPEN
+**Priority**: High
+**Discovered**: 2026-12-17, first time this component's coverage was measured
+
+**Two findings, and the first one makes the obvious measurement lie.**
+
+**1. Four `src/` files are dead: not packaged, not imported by anything.**
+
+    src/cli.py                 206 statements    0%
+    src/credential_service.py  147 statements    0%
+    src/dbus_interface.py       96 statements    0%
+    src/pass_backend.py        126 statements    0%
+                               ---
+                               575 statements
+
+`build/build-debs.sh:159-163` packages exactly four things from this component:
+`nubifer-creds`, `nubifer-aws-credential-helper`, `src/token_cache.py` and
+`src/token_generators/*.py`. None of the four files above is copied. And
+`nubifer-creds` imports only the standard library — it imports none of them.
+
+So this is an abandoned parallel implementation (a D-Bus credential service),
+exactly the shape of the two uncalled kiosk scripts recorded above and the seven
+uncalled `scripts/security/` wrappers. `pass_backend.py` at 0% is the one worth
+noticing: it reads as the GPG/pass integration, and it is not the code that runs.
+
+Consequence for anyone measuring: `coverage run --source=src` reports **27%** for
+this component, which is a number about dead code. It also EXCLUDES the shipped
+executable, because `nubifer-creds` is a top-level script rather than a module
+under `src/`.
+
+**2. The shipped executable is 841 statements at 52%.**
+
+Measured over only what ships
+(`--include="nubifer-creds,nubifer-aws-credential-helper,src/token_cache.py,src/token_generators/*"`):
+
+    nubifer-creds                  841 statements   52%
+    src/token_cache.py             219 statements   79%
+    src/token_generators/aws.py    121 statements   63%
+    TOTAL                         1183 statements   58%
+
+407 uncovered statements in the credential CLI that ships to installed machines.
+`testing/run-gate.sh` runs this component's four unittest suites and they pass,
+but passing is not coverage: nearly half of `nubifer-creds` is never executed by
+them.
+
+**Why this was invisible**: the gate measures coverage for `components/nubifer-cli`
+only (`testing/measure-coverage.sh`). No other component has ever had its coverage
+measured, so "4 suites, 167 tests, RESULT: PASS" was the whole picture.
+
+**Next steps, in order of value**: establish whether the four dead files should be
+deleted or wired up (a human decision, and `pass_backend.py` deserves a look
+before deletion); then raise `nubifer-creds` coverage, which is security-relevant
+shipped code. Neither is gateable today — `measure-coverage.sh` is scoped to one
+component.
+
+**Also measured, for the record**: `resource-viewer` is at 84% (281 statements).
+`context-indicator` and `workspace-manager` have no Python under `src/` at all —
+their `--source=src` runs report "No data to report", which is not 0% coverage and
+must not be read as such.
+
+---
+
 ### 🔵 LOW: `nubifer dashboard` Blames wmctrl When pgrep Is Missing
 **Status**: OPEN
 **Priority**: Low
