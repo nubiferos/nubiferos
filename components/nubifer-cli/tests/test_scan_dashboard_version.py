@@ -23,6 +23,7 @@ error and returns 1.
 from unittest.mock import patch
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from nubifer_cli.cmd import scan, version
@@ -121,3 +122,87 @@ class TestComponentVersionProbe:
         from nubifer_cli import __version__
 
         assert __version__ in result.output
+
+
+# --- dashboard ------------------------------------------------------------
+#
+# Five branches, none previously covered. The launch path calls subprocess.Popen
+# on a GUI, so every one of these fakes both `run` (the pgrep probe and the
+# wmctrl focus) and `Popen` (the launch). Nothing here starts a process.
+#
+# Branch 5 is a DEFECT and is treated as one. If `pgrep` itself is missing,
+# FileNotFoundError("pgrep") falls to the else arm and the user is told
+# "wmctrl not found" -- naming a binary that has nothing to do with the failure.
+# The test below asserts the exit code and that *something* is reported, and
+# deliberately does NOT pin the wrong message: a coverage gate cannot fail on a
+# wrong assertion, so agreeing with it would make it permanent. Recorded in
+# docs/KNOWN_ISSUES.md instead.
+
+from nubifer_cli.cmd import dashboard  # noqa: E402
+
+
+class _Ctx:
+    """Minimal typer.Context stand-in: only invoked_subcommand is read."""
+
+    def __init__(self, invoked_subcommand=None):
+        self.invoked_subcommand = invoked_subcommand
+
+
+class TestDashboardLaunch:
+    def test_delegates_to_a_subcommand_without_launching(self):
+        """With a subcommand given, launch() must return before probing."""
+        fake = RecordingRun()
+        with patch.object(dashboard.subprocess, "run", side_effect=fake):
+            dashboard.launch(_Ctx(invoked_subcommand="status"))
+        assert fake.calls == []
+
+    def test_launches_when_not_already_running(self, capsys):
+        probe = RecordingRun(returncode=1)          # pgrep: no match
+        with patch.object(dashboard.subprocess, "run", side_effect=probe), \
+             patch.object(dashboard.subprocess, "Popen") as popen:
+            dashboard.launch(_Ctx())
+        assert probe.calls == [["pgrep", "-f", "nubifer-dashboard"]]
+        assert popen.call_args[0][0] == ["nubifer-dashboard"]
+        # Detached, or the dashboard dies with the CLI that spawned it.
+        assert popen.call_args[1]["start_new_session"] is True
+        assert "launched" in capsys.readouterr().out
+
+    def test_focuses_the_existing_window_instead_of_launching_twice(self, capsys):
+        probe = RecordingRun(returncode=0)          # pgrep: already running
+        # typer.Exit, not SystemExit: the already-running path raises
+        # `typer.Exit(0)` (a click exception), while the missing-binary paths
+        # below use `sys.exit(1)`. Two different mechanisms in one function.
+        with patch.object(dashboard.subprocess, "run", side_effect=probe), \
+             patch.object(dashboard.subprocess, "Popen") as popen:
+            with pytest.raises(typer.Exit) as exc:
+                dashboard.launch(_Ctx())
+        assert exc.value.exit_code == 0
+        popen.assert_not_called()                   # the point: no second process
+        assert probe.calls[1][0] == "wmctrl"
+        assert "already running" in capsys.readouterr().out
+
+    def test_missing_dashboard_binary_names_it_and_exits_one(self, capsys):
+        def run_ok_then_missing(argv, *a, **k):
+            done = type("C", (), {})()
+            done.returncode = 1                     # pgrep found nothing
+            return done
+
+        with patch.object(dashboard.subprocess, "run", side_effect=run_ok_then_missing), \
+             patch.object(dashboard.subprocess, "Popen",
+                          side_effect=FileNotFoundError("nubifer-dashboard")):
+            with pytest.raises(SystemExit) as exc:
+                dashboard.launch(_Ctx())
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "nubifer-dashboard not found" in err
+        assert "apt install" in err                 # the actionable half
+
+    def test_missing_pgrep_still_exits_one(self, capsys):
+        """Branch 5. Exit code and reporting only -- the MESSAGE is wrong
+        (it blames wmctrl for a missing pgrep) and is not asserted here."""
+        with patch.object(dashboard.subprocess, "run",
+                          side_effect=FileNotFoundError("pgrep")):
+            with pytest.raises(SystemExit) as exc:
+                dashboard.launch(_Ctx())
+        assert exc.value.code == 1
+        assert capsys.readouterr().err.strip() != ""

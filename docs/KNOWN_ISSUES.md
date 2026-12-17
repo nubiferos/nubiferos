@@ -12,6 +12,41 @@ This document tracks known bugs, issues, and planned fixes for NubiferOS.
 
 ## Active Issues
 
+### 🔵 LOW: `nubifer dashboard` Blames wmctrl When pgrep Is Missing
+**Status**: OPEN
+**Priority**: Low
+**Discovered**: 2026-12-17, while covering `cmd/dashboard.py`
+
+`dashboard.py:46-52` has one `except FileNotFoundError` for three different
+binaries and distinguishes them by substring:
+
+    except FileNotFoundError as e:
+        if "nubifer-dashboard" in str(e):
+            ...  "nubifer-dashboard not found" + apt hint
+        else:
+            ...  "wmctrl not found (optional, for window focus)"
+
+The `else` arm is reached by a missing **`pgrep`** as well as a missing
+`wmctrl`, because the pgrep probe at `:22` is inside the same `try`. So on a
+system without `pgrep`, the user is told that `wmctrl` is missing and that it is
+"optional" — naming the wrong binary and understating the failure, while the
+command exits 1.
+
+Same defect class as a test reporting `rc=127` as an assertion failure: a
+diagnostic that misattributes its own cause. Low priority only because `pgrep`
+(procps) is present on any practical NubiferOS install.
+
+**Covered, not pinned**:
+`tests/test_scan_dashboard_version.py::TestDashboardLaunch::test_missing_pgrep_still_exits_one`
+asserts the exit code and that something is reported, and deliberately does NOT
+assert the message — a coverage gate cannot fail on a wrong assertion, so
+agreeing with the wrong text would make it permanent.
+
+**Fix**: branch on which binary is absent, e.g. catch the pgrep probe separately,
+or compare `e.filename` rather than substring-matching `str(e)`.
+
+---
+
 ### ✅ RESOLVED: `nubifer config set` Exited 0 When the Save Failed
 **Status**: FIXED 2026-12-17
 **Priority**: was High
