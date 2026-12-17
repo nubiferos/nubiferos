@@ -12,9 +12,9 @@ This document tracks known bugs, issues, and planned fixes for NubiferOS.
 
 ## Active Issues
 
-### 🟡 HIGH: `nubifer config set` Exits 0 When the Save Fails
-**Status**: OPEN
-**Priority**: High
+### ✅ RESOLVED: `nubifer config set` Exited 0 When the Save Failed
+**Status**: FIXED 2026-12-17
+**Priority**: was High
 **Discovered**: 2026-12-17, while covering `cmd/config.py`
 
 `_save_config` returns False and prints `✗ Failed to save config: <err>` to
@@ -40,9 +40,14 @@ line is printed. It deliberately does **not** assert the exit code: a coverage
 gate cannot fail on a wrong assertion, so a test agreeing with `exit 0` would
 make the defect permanent.
 
-**Fix**: `raise typer.Exit(1)` when `_save_config` returns False, at all three
-sites. Small, but it changes CLI behaviour, so it wants its own change with the
-exit-code expectation added to those tests in the same pass.
+**Fixed**: `raise typer.Exit(1)` when `_save_config` returns False, at all three
+sites (`config.py:114-118, 136-137, 146-147`), with the exit-code assertion added
+to those three tests in the same change.
+
+Shown to discriminate, not merely to pass: removing the three `else: raise`
+arms turns exactly those 3 tests red (3 failed, 24 passed) and the file restores
+byte-identical. Before the fix the same tests passed without asserting the exit
+code, which is why the assertion and the fix had to land together.
 
 **Also recorded here, same file**: `config.py:105` (`elif default_type == int`)
 and its `ValueError` arm at `:108-110` are **unreachable**. Every key in

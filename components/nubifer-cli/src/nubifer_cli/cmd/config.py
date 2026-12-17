@@ -111,6 +111,11 @@ def set_config(
     
     if _save_config(config):
         typer.echo(f"✓ Set {key} = {config[key]}")
+    else:
+        # _save_config already printed the reason to stderr. Without this the
+        # command exited 0 on a failed write, so `config set k v && echo ok`
+        # printed ok having persisted nothing.
+        raise typer.Exit(1)
 
 
 @app.command("reset")
@@ -128,6 +133,8 @@ def reset(
         config[key] = DEFAULT_CONFIG[key]
         if _save_config(config):
             typer.echo(f"✓ Reset {key} to default: {DEFAULT_CONFIG[key]}")
+        else:
+            raise typer.Exit(1)
     else:
         if not yes:
             confirm = typer.confirm("Reset all configuration to defaults?")
@@ -136,3 +143,5 @@ def reset(
         
         if _save_config(DEFAULT_CONFIG.copy()):
             typer.echo("✓ Reset all configuration to defaults")
+        else:
+            raise typer.Exit(1)
