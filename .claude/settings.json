@@ -12,6 +12,8 @@
       "Bash(truncate:*)",
       "Bash(python3:*)",
       "Bash(bash testing/run-gate.sh)",
+      "Bash(bash testing/measure-coverage.sh)",
+      "Bash(bash testing/cli-python.sh:*)",
       "Bash(bash testing/run-component-tests.sh)",
       "Bash(bash tests/security/test_pipeline_integration.sh)",
       "Bash(grype db status)",
