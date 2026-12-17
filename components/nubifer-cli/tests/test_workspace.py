@@ -296,3 +296,202 @@ def test_delete_dash_y_rejected_by_backend_today():
     result = invoke(["delete", "my-ws", "-y"], backend)
     assert result.exit_code == 0
     assert backend.calls == [["nubifer-workspace", "delete", "my-ws", "-y"]]
+
+
+# --- Step 6: create's optional flags (workspace.py:38-43) ---------------
+#
+# Unlike the `list -p` / `delete -y` characterisations above, these are NOT
+# pins on a mismatch: the backend's `create` subparser really does declare
+# `--read-only` (store_true, components/workspace-manager/nubifer-workspace:946-947)
+# and `-y`/`--yes` (:948-949), so the argv asserted here is argv the real
+# backend accepts. Nothing a future fix must break is pinned.
+#
+# The assertions are exact-argv equality only. An earlier draft also checked
+# `backend.workspaces[name]["read_only"]`, but the fake derives that field
+# from `"--read-only" in argv` (line 82 above), so it restates the argv
+# assertion in the same test rather than corroborating it; it is dropped as
+# decoration. The argv list is what workspace.py itself built and handed to
+# subprocess.run, so it is an assertion about the module, not the fake.
+
+
+def test_create_without_optional_flags_emits_exact_argv():
+    """Plain `create` appends neither --read-only nor -y.
+
+    Guards the *absence* side of workspace.py:39 and :41 — an unconditional
+    append shows up here as an extra trailing flag. The four required option
+    values are deliberately distinct, so a swapped `-r`/`-a` pairing is
+    visible too.
+    """
+    backend = FakeWorkspaceBackend()
+    result = invoke(
+        ["create", "-n", "my-ws", "-p", "aws", "-r", "us-east-1", "-a", "111122223333"],
+        backend,
+    )
+    assert result.exit_code == 0
+    assert backend.calls == [
+        ["nubifer-workspace", "create", "-n", "my-ws", "-p", "aws",
+         "-r", "us-east-1", "-a", "111122223333"]
+    ]
+
+
+@given(name=workspace_names())
+@settings(max_examples=25)
+def test_create_read_only_appends_flag(name):
+    """`create --read-only` appends exactly --read-only (workspace.py:39-40).
+
+    Property over `name` so that a mutation mangling the name as it is
+    threaded into argv (dropping it, reordering it away from its `-n`) fails
+    for generated names and not only for one hand-picked literal.
+    """
+    backend = FakeWorkspaceBackend()
+    result = invoke(
+        ["create", "-n", name, "-p", "aws", "-r", "us-east-1",
+         "-a", "111122223333", "--read-only"],
+        backend,
+    )
+    assert result.exit_code == 0
+    assert backend.calls == [
+        ["nubifer-workspace", "create", "-n", name, "-p", "aws",
+         "-r", "us-east-1", "-a", "111122223333", "--read-only"]
+    ]
+
+
+def test_create_yes_appends_dash_y_only():
+    """`create -y` appends -y and nothing else (workspace.py:41-42).
+
+    -y must not imply --read-only: skipping the confirmation prompt leaves a
+    read-write workspace. A plain test, not a second `@given` over `name` —
+    the flag assembly is name-independent, so a second 25-example run adds
+    runtime without adding discriminating power.
+    """
+    backend = FakeWorkspaceBackend()
+    result = invoke(
+        ["create", "-n", "my-ws", "-p", "aws", "-r", "us-east-1",
+         "-a", "111122223333", "-y"],
+        backend,
+    )
+    assert result.exit_code == 0
+    assert backend.calls == [
+        ["nubifer-workspace", "create", "-n", "my-ws", "-p", "aws",
+         "-r", "us-east-1", "-a", "111122223333", "-y"]
+    ]
+
+
+def test_create_read_only_and_yes_emit_read_only_before_yes():
+    """Both flags together: --read-only precedes -y (workspace.py:39-42 order).
+
+    Pins the sequence the source produces, so swapping the two append blocks
+    is a visible diff here rather than a silent change.
+    """
+    backend = FakeWorkspaceBackend()
+    result = invoke(
+        ["create", "-n", "my-ws", "-p", "aws", "-r", "us-east-1",
+         "-a", "111122223333", "--read-only", "-y"],
+        backend,
+    )
+    assert result.exit_code == 0
+    assert backend.calls == [
+        ["nubifer-workspace", "create", "-n", "my-ws", "-p", "aws",
+         "-r", "us-east-1", "-a", "111122223333", "--read-only", "-y"]
+    ]
+
+
+@pytest.mark.parametrize("rc", [0, 1, 2])
+def test_create_exit_code_passes_through_backend_returncode(rc):
+    """`create` exits with the backend's returncode (workspace.py:43).
+
+    test_exit_code_passes_through_backend_returncode above only exercises
+    `current`, so deleting just `create`'s `sys.exit(...)` wrapper — leaving a
+    bare `_run_workspace_script(args)` — passed the whole suite. A create that
+    failed in the backend (bad provider, name collision, write failure) would
+    then report success to the shell.
+    """
+    backend = FakeWorkspaceBackend(returncode=rc)
+    result = invoke(
+        ["create", "-n", "my-ws", "-p", "aws", "-r", "us-east-1", "-a", "111122223333"],
+        backend,
+    )
+    assert result.exit_code == rc
+
+
+# --- Step 7: rw's optional positional and duration (workspace.py:107-113) --
+
+
+def test_rw_without_workspace_id_omits_positional():
+    """`rw` with no argument omits the optional positional (workspace.py:109).
+
+    The backend accepts this: its rw subparser declares `workspace_id` with
+    nargs="?" (nubifer-workspace:978), meaning "use the current workspace".
+    Emitting a placeholder would target the wrong workspace, so the omission
+    is the behaviour, not an accident.
+    """
+    backend = FakeWorkspaceBackend()
+    result = invoke(["rw"], backend)
+    assert result.exit_code == 0
+    assert backend.calls == [["nubifer-workspace", "rw"]]
+
+
+def test_rw_without_workspace_id_still_forwards_duration():
+    """`rw -d 15` forwards -d with no positional wedged in front of it.
+
+    Covers workspace.py:109 (skipped) together with :111-112 (taken): the -d
+    pair must land directly after "rw", or the backend's argparse binds 15 to
+    `workspace_id`. Also pins the block order — swapping :109-110 with
+    :111-112 would put the duration ahead of the positional in the test below.
+    """
+    backend = FakeWorkspaceBackend()
+    result = invoke(["rw", "-d", "15"], backend)
+    assert result.exit_code == 0
+    assert backend.calls == [["nubifer-workspace", "rw", "-d", "15"]]
+
+
+@pytest.mark.parametrize("bad_duration", ["-1", "-5", "-120"])
+def test_rw_with_negative_duration_omits_dash_d(bad_duration):
+    """A negative -d is dropped, not forwarded (workspace.py:111, `> 0`).
+
+    `rw <id> -d -5` is reachable: click binds the negative value to the
+    option (verified), and `duration > 0` is false, so no -d reaches argv.
+    Only the zero boundary was pinned before, so relaxing the guard to
+    `if duration != 0:` or `if duration:` survived the whole suite — and the
+    backend's `--duration` is `type=int` with no validation
+    (nubifer-workspace:979-980), so a forwarded -5 would schedule a
+    nonsensical auto-revert. Dropping it is equivalent to the documented
+    default (0 = permanent), so this pins the safe arm, not a defect.
+    Whether the wrapper ought to *reject* a negative instead of ignoring it
+    is a separate open question — no validation exists today.
+    """
+    backend = FakeWorkspaceBackend()
+    result = invoke(["rw", "my-ws", "-d", bad_duration], backend)
+    assert result.exit_code == 0
+    assert backend.calls == [["nubifer-workspace", "rw", "my-ws"]]
+
+
+def test_rw_with_empty_workspace_id_omits_positional():
+    """An empty positional is dropped, not forwarded (workspace.py:109).
+
+    `if workspace_id:` is falsy-tested, not None-tested, so `rw ""` falls back
+    to the current workspace. Tightening it to `if workspace_id is not None:`
+    survived the suite before this test: the mutant appends "" to argv, which
+    the backend's argparse binds to `workspace_id` as an empty name instead of
+    taking the nargs="?" default. The -d pair is included so the empty string
+    cannot be masked by being the final element.
+    """
+    backend = FakeWorkspaceBackend()
+    result = invoke(["rw", "", "-d", "15"], backend)
+    assert result.exit_code == 0
+    assert backend.calls == [["nubifer-workspace", "rw", "-d", "15"]]
+
+
+@pytest.mark.parametrize("rc", [0, 1, 2])
+def test_rw_exit_code_passes_through_backend_returncode(rc):
+    """`rw` exits with the backend's returncode (workspace.py:113).
+
+    As with `create` above: deleting only `rw`'s `sys.exit(...)` wrapper
+    passed the whole suite. `rw` is the privilege-escalating command — it
+    takes a workspace out of read-only mode and needs root — so a swallowed
+    non-zero exit is the difference between "unlocked" and "silently still
+    locked" for anything scripted on top of it.
+    """
+    backend = FakeWorkspaceBackend(returncode=rc)
+    result = invoke(["rw", "my-ws", "-d", "15"], backend)
+    assert result.exit_code == rc

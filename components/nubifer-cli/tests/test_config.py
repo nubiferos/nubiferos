@@ -412,3 +412,93 @@ class TestSaveFailureIsReportedToTheUser:
         assert "Failed to save config" in result.output
         assert "✓ Reset all" not in result.output
         assert result.exit_code != 0
+
+
+def test_bare_reset_without_dash_y_prompts_and_y_resets_all(cfg):
+    """`reset` with no key and stdin 'y' confirms and resets every key.
+
+    The third arm of the bare-reset prompt, alongside `-y` (which skips the
+    prompt entirely, config.py:139) and 'n' (which aborts, config.py:141-142):
+    the prompt is *answered yes*, so control falls through 141 to the
+    `_save_config(DEFAULT_CONFIG.copy())` at config.py:144. That fall-through
+    is the module's last uncovered reachable branch (141->144).
+
+    Asserted against the FILE as well as `_load_config()`, because
+    `_load_config` merges over DEFAULT_CONFIG (config.py:38) and so would
+    report defaults for a reset that printed its success line without
+    actually writing anything.
+
+    ALL FOUR keys are moved off their defaults first, `default_provider`
+    included: with only three moved, a `reset` that restored everything
+    *except* default_provider would still satisfy
+    `on_disk == config.DEFAULT_CONFIG`, because default_provider would never
+    have left "aws". (`set` validates the key, not the value, so "gcp" is
+    stored verbatim -- config.py:92-107.)
+    """
+    invoke(["set", "default_provider", "gcp"])
+    invoke(["set", "default_region", "eu-west-1"])
+    invoke(["set", "output_format", "json"])
+    invoke(["set", "color_enabled", "false"])
+    # Precondition: the store really is away from its defaults on EVERY key,
+    # so none of the post-reset assertions below can pass vacuously.
+    before = config._load_config()
+    assert all(before[k] != v for k, v in config.DEFAULT_CONFIG.items()), before
+
+    result = invoke(["reset"], input="y\n")
+
+    assert result.exit_code == 0
+    # The prompt really was issued -- i.e. this went through the confirm
+    # branch (config.py:140) and not the `-y` shortcut.
+    assert "Reset all configuration to defaults?" in result.output
+    # ...and it defaults to NO: typer.confirm renders its default into the
+    # same line as "[y/N]" (capital letter = the default). Pinned because
+    # `typer.confirm(..., default=True)` would render "[Y/n]" and make a bare
+    # Enter -- the likeliest keystroke at an unread prompt -- wipe the whole
+    # config. Nothing else in this module constrains that default; see the
+    # bare-Enter sibling test below, which pins the behaviour itself.
+    assert "[y/N]" in result.output
+    # Answering it 'y' did NOT abort (config.py:142).
+    assert "Aborted" not in result.output
+    assert "✓ Reset all configuration to defaults" in result.output
+
+    with open(cfg) as f:
+        on_disk = yaml.safe_load(f)
+    # Every key back to its default, written to disk -- not merely reported.
+    assert on_disk == config.DEFAULT_CONFIG
+    # Spelled out for the bool key: `set color_enabled false` stored False
+    # above, and the reset must have put the True default back. Checked
+    # separately from the dict equality because `False == 0` would let a
+    # sloppier comparison through.
+    assert on_disk["color_enabled"] is True
+    assert config._load_config() == config.DEFAULT_CONFIG
+
+
+def test_bare_reset_bare_enter_takes_the_safe_default_and_aborts(cfg):
+    """A bare Enter at the bare-reset prompt aborts; nothing is written.
+
+    The companion to the 'y' test above, and the one that pins
+    `typer.confirm`'s default at config.py:140 as *behaviour* rather than as
+    rendered text: with `default=True` an empty answer would confirm, and
+    `nubifer config reset` + Enter would silently wipe every setting instead
+    of aborting. Both the 'y' and 'n' tests send an explicit answer, so
+    neither of them notices that change.
+
+    Asserts the file is still the one `set` wrote, not just that
+    `_load_config()` reports the old value: `_load_config` merges over
+    DEFAULT_CONFIG (config.py:38), so reading the bytes back is what proves
+    no reset-write happened.
+    """
+    invoke(["set", "default_region", "eu-west-1"])
+    bytes_before = cfg.read_bytes()
+
+    result = invoke(["reset"], input="\n")
+
+    # Exit 1 specifically (typer.Abort), not merely nonzero, which an
+    # unrelated crash would also satisfy.
+    assert result.exit_code == 1
+    assert "Reset all configuration to defaults?" in result.output
+    assert "Aborted" in result.output
+    assert "✓ Reset all configuration to defaults" not in result.output
+    # The file was not rewritten at all.
+    assert cfg.read_bytes() == bytes_before
+    assert config._load_config()["default_region"] == "eu-west-1"

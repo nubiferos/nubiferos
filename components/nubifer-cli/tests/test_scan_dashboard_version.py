@@ -300,3 +300,228 @@ class TestScanSubcommands:
         with patch.object(scan, "_run_scan_script", side_effect=fake):
             result = runner.invoke(scan.app, [sub])
         assert result.exit_code == rc
+
+
+# --- version: the --verbose component table -------------------------------
+#
+# The verbose arm probes SEVEN binaries (four NubiferOS components, then grype,
+# lynis and pass) and renders the answers as a rich table. Three things can go
+# wrong here and still exit 0: the wrong binary gets probed, a version lands on
+# the wrong ROW, and the probe is called in a way whose failure mode is a
+# traceback rather than "not installed". So these assert the exact argv AND the
+# exact kwargs of all seven probes in order, and parse the rendered table back
+# into ordered (component, version) pairs to check the pairing and the layout.
+# Nothing here runs a real binary -- `RecordingRun` above is reused, and
+# `ProbeTable` extends it only to answer each probe differently and to honour
+# the three subprocess.run kwargs the module's fallback depends on.
+
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+
+
+class ProbeTable(RecordingRun):
+    """RecordingRun that answers each probed binary with its own version.
+
+    `versions` maps binary name -> version string. A binary absent from the map
+    answers with exit 1, which `_get_component_version` reads as "not installed"
+    -- that is how a partly-installed system is simulated without uninstalling
+    anything.
+
+    It also MODELS the three `subprocess.run` kwargs the caller passes, because
+    each one is load-bearing and a fake that ignores them hides its removal:
+      * check=False   -- with check=True a nonzero exit raises CalledProcessError,
+                        which `_get_component_version` does not catch (it catches
+                        only FileNotFoundError), so the command would traceback
+                        instead of printing "not installed".
+      * capture_output=True -- without it result.stdout is None and .strip() dies.
+      * text=True     -- without it stdout is bytes and rows render as b'1.2.3'.
+    `kwargs` records what each probe was actually called with.
+    """
+
+    def __init__(self, versions: dict):
+        super().__init__(returncode=0)
+        self.versions = versions
+        self.kwargs: list[dict] = []
+
+    def __call__(self, argv, *args, **kwargs):
+        script = argv[0]
+        if script in self.versions:
+            self.returncode = 0
+            self.stdout = f"{script} {self.versions[script]}\n"
+        else:
+            self.returncode = 1
+            self.stdout = ""
+        self.kwargs.append(dict(kwargs))
+        done = super().__call__(argv, *args, **kwargs)
+        if not kwargs.get("capture_output", False):
+            done.stdout = None               # real run(): nothing was captured
+            done.stderr = None
+        elif not kwargs.get("text", False):
+            done.stdout = done.stdout.encode()   # real run(): bytes, not str
+        if kwargs.get("check", False) and done.returncode != 0:
+            raise subprocess.CalledProcessError(done.returncode, list(argv),
+                                                output=done.stdout)
+        return done
+
+
+def _table_rows(output: str) -> list:
+    """Ordered [(component, version)] from the rendered rich table body.
+
+    Body rows are drawn with light verticals; the header uses heavy ones, so it
+    is excluded without special-casing its text. The list is ORDERED, so a
+    reordered, duplicated, dropped or line-wrapped row fails loudly rather than
+    collapsing into an equal dict.
+    """
+    rows = []
+    for line in output.splitlines():
+        line = line.strip()
+        if not line.startswith("│"):
+            continue
+        cells = [c.strip() for c in line.strip("│").split("│")]
+        if len(cells) == 2:
+            rows.append((cells[0], cells[1]))
+    return rows
+
+
+def _table_header(output: str) -> list:
+    """The header cells, in order -- drawn with heavy verticals."""
+    for line in output.splitlines():
+        line = line.strip()
+        if line.startswith("┃"):
+            return [c.strip() for c in line.strip("┃").split("┃")]
+    return []
+
+
+# Exactly the probes the source performs, in source order. Written out here so
+# that adding, dropping or reordering a component in version.py fails this file.
+EXPECTED_PROBES = [
+    ["nubifer-workspace", "--version"],
+    ["nubifer-creds", "--version"],
+    ["nubifer-security-scan", "--version"],
+    ["nubifer-dashboard", "--version"],
+    ["grype", "--version"],
+    ["lynis", "--version"],
+    ["pass", "--version"],
+]
+
+# What _get_component_version must hand subprocess.run every time. See ProbeTable.
+EXPECTED_PROBE_KWARGS = {"capture_output": True, "text": True, "check": False}
+
+_PY = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+
+
+class TestVerboseComponentTable:
+    @pytest.mark.parametrize("flag", ["--verbose", "-v"])
+    def test_probes_exactly_these_seven_binaries_in_order(self, flag):
+        """Both spellings of the flag reach the same arm, and each binary is
+        asked for its version once -- a probe of the wrong binary reports a
+        version for a component that was never checked."""
+        fake = ProbeTable({})
+        with patch.object(version.subprocess, "run", side_effect=fake):
+            result = runner.invoke(version.app, [flag])
+        assert result.exit_code == 0
+        assert fake.calls == EXPECTED_PROBES
+
+    @pytest.mark.parametrize("flag", ["--verbose", "-v"])
+    def test_every_probe_passes_the_kwargs_its_fallback_depends_on(self, flag):
+        """check=False is what turns a component that exits nonzero into the
+        string "not installed"; with check=True subprocess raises
+        CalledProcessError, which the module does not catch. capture_output and
+        text are what make result.stdout a str to parse. All three are asserted
+        for all seven probes because none of them changes the exit code."""
+        fake = ProbeTable({})
+        with patch.object(version.subprocess, "run", side_effect=fake):
+            result = runner.invoke(version.app, [flag])
+        assert result.exit_code == 0
+        assert fake.kwargs == [EXPECTED_PROBE_KWARGS] * 7
+
+    def test_each_version_lands_on_its_own_row_in_this_order(self):
+        from nubifer_cli import __version__
+
+        fake = ProbeTable(
+            {
+                "nubifer-workspace": "2.0.1",
+                "nubifer-creds": "3.1.4",
+                "nubifer-security-scan": "0.9.0",
+                "nubifer-dashboard": "7.7.7",
+                "grype": "0.74.0",
+                "lynis": "3.0.9",
+                "pass": "1.7.4",
+            }
+        )
+        with patch.object(version.subprocess, "run", side_effect=fake):
+            result = runner.invoke(version.app, ["--verbose"])
+        assert result.exit_code == 0
+        # Distinct versions throughout: any row/probe mix-up moves a value. The
+        # list is ordered and exhaustive, so a swapped, repeated or missing row
+        # fails too.
+        assert _table_rows(result.output) == [
+            ("nubifer-cli", __version__),
+            ("Python", _PY),
+            ("nubifer-workspace", "2.0.1"),
+            ("nubifer-creds", "3.1.4"),
+            ("nubifer-security-scan", "0.9.0"),
+            ("nubifer-dashboard", "7.7.7"),
+            ("grype", "0.74.0"),
+            ("lynis", "3.0.9"),
+            ("pass", "1.7.4"),
+        ]
+
+    def test_absent_binaries_read_as_not_installed_not_as_blank(self):
+        """An uninstalled component must say so. A blank or missing row would
+        read as 'nothing to report' for a tool that is not there at all."""
+        from nubifer_cli import __version__
+
+        fake = ProbeTable({"nubifer-creds": "3.1.4", "pass": "1.7.4"})
+        with patch.object(version.subprocess, "run", side_effect=fake):
+            result = runner.invoke(version.app, ["--verbose"])
+        assert result.exit_code == 0
+        assert _table_rows(result.output) == [
+            ("nubifer-cli", __version__),
+            ("Python", _PY),
+            ("nubifer-workspace", "not installed"),
+            ("nubifer-creds", "3.1.4"),
+            ("nubifer-security-scan", "not installed"),
+            ("nubifer-dashboard", "not installed"),
+            ("grype", "not installed"),
+            ("lynis", "not installed"),
+            ("pass", "1.7.4"),
+        ]
+
+    def test_a_binary_that_cannot_be_executed_at_all_is_reported(self):
+        """FileNotFoundError from every probe -- the nothing-installed machine.
+        It is still an exit 0 report, not a crash."""
+        from nubifer_cli import __version__
+
+        fake = RecordingRun(raise_fnf=True)
+        with patch.object(version.subprocess, "run", side_effect=fake):
+            result = runner.invoke(version.app, ["--verbose"])
+        assert result.exit_code == 0
+        assert fake.calls == EXPECTED_PROBES
+        assert _table_rows(result.output) == [
+            ("nubifer-cli", __version__),
+            ("Python", _PY),
+        ] + [(name, "not installed") for name, _flag in EXPECTED_PROBES]
+
+    def test_verbose_renders_the_titled_table_and_plain_mode_does_not(self):
+        """The two arms are distinguishable: non-verbose prints exactly one line
+        and no table, verbose prints the titled table under the right headers. A
+        verbose run that fell through to the plain branch would still exit 0 and
+        still name a version."""
+        from nubifer_cli import __version__
+
+        fake = ProbeTable({"pass": "1.7.4"})
+        with patch.object(version.subprocess, "run", side_effect=fake):
+            verbose = runner.invoke(version.app, ["--verbose"])
+            plain = runner.invoke(version.app, [])
+        assert "NubiferOS Component Versions" in verbose.output
+        # Header cells, in order: swapping the two add_column calls labels the
+        # name column "Version" and the version column "Component".
+        assert _table_header(verbose.output) == ["Component", "Version"]
+        assert "NubiferOS Component Versions" not in plain.output
+        assert _table_rows(plain.output) == []
+        # The plain arm prints the tool's name beside the number and nothing
+        # else -- a bare version string does not say what it is the version of.
+        assert plain.output.strip() == f"nubifer {__version__}"
+        # The plain arm must not probe anything; only the verbose run did.
+        assert fake.calls == EXPECTED_PROBES
