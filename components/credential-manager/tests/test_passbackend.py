@@ -843,3 +843,79 @@ class AuditLogTest(PassBackendTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ShredAndFailureReportingTestCase(PassBackendTestCase):
+    """Written AFTER the fixes, because mutation testing showed the fixes had no
+    test that could fail. Three mutants stayed green: add_credential always
+    returning True, add_gcp_credentials shredding the key when the store failed,
+    and _shred_file degrading to a plain unlink. A fix nothing can catch is the
+    defect this repo exists to remove."""
+
+    def test_add_credential_returns_false_and_says_so_when_pass_fails(self):
+        self.rec.returncode = 1          # pass rejected the write
+        backend = nc.PassBackend()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            ok = backend.add_credential('cloud/aws/p/access-key-id', FAKE_SECRET)
+        self.assertFalse(ok, 'a failed pass write must not report success')
+        self.assertIn('Failed to store credential', err.getvalue())
+
+    def test_a_failed_write_is_not_audited_as_added(self):
+        """The audit log must not record a credential that does not exist."""
+        self.rec.returncode = 1
+        backend = nc.PassBackend()
+        with contextlib.redirect_stderr(io.StringIO()):
+            backend.add_credential('cloud/aws/p/access-key-id', FAKE_SECRET)
+        logged = self.audit_log.read_text() if self.audit_log.exists() else ''
+        self.assertNotIn('ADD', logged)
+
+    def test_successful_write_returns_true_and_is_audited(self):
+        self.rec.returncode = 0
+        backend = nc.PassBackend()
+        self.assertTrue(backend.add_credential('cloud/aws/p/access-key-id', FAKE_SECRET))
+        self.assertIn('ADD', self.audit_log.read_text())
+
+    def test_shred_overwrites_the_bytes_before_unlinking(self):
+        """A plain unlink leaves the plaintext recoverable.
+
+        This captures the file's CONTENT at the moment of unlink and asserts it
+        no longer matches the original. An earlier version of this test only
+        asserted the file was opened for binary rewrite, which stayed green when
+        the overwrite loop was mutated to zero passes -- the `with open(...)`
+        still runs. Asserting the open is asserting a mechanism; asserting the
+        bytes is asserting the behaviour.
+        """
+        victim = self.home / 'key.json'
+        original = b'{"private_key": "' + b'A' * 512 + b'"}'
+        victim.write_bytes(original)
+        at_unlink = {}
+        real_remove = os.remove
+
+        def spy_remove(path):
+            if str(path) == str(victim):
+                at_unlink['bytes'] = pathlib_read(path)
+            return real_remove(path)
+
+        def pathlib_read(p):
+            with open(p, 'rb') as fh:
+                return fh.read()
+
+        with mock.patch.object(nc.os, 'remove', spy_remove):
+            self.assertTrue(nc._shred_file(str(victim)))
+        self.assertFalse(victim.exists(), 'file must still be removed')
+        self.assertIn('bytes', at_unlink, 'os.remove was never reached')
+        self.assertNotEqual(at_unlink['bytes'], original,
+                            'the plaintext was still on disk when it was unlinked')
+        self.assertEqual(len(at_unlink['bytes']), len(original),
+                         'overwrite must cover the whole file')
+        # The distinctive payload must be GONE, not merely perturbed. Asserting
+        # only inequality stayed green when the overwrite was mutated to write a
+        # single byte: byte 0 changed, 512 bytes of key did not.
+        self.assertNotIn(b'A' * 512, at_unlink['bytes'],
+                         'the key body survived the overwrite')
+
+    def test_shred_reports_failure_rather_than_claiming_success(self):
+        """An unwritable path must return False so the caller cannot print
+        'overwritten and removed' for something still on disk."""
+        self.assertFalse(nc._shred_file(str(self.home / 'does-not-exist.json')))

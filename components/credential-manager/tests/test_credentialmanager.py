@@ -380,9 +380,9 @@ class TestWorkspaceScoping(CredentialManagerTestCase):
                    FAKE_SECRET, enable_sts=False)
 
         self.assertEqual(self.store.argvs, [
-            ['pass', 'insert', '-e',
+            ['pass', 'insert', '-e', '-f',
              pass_path('cloud', 'aws', 'prod', 'access-key-id')],
-            ['pass', 'insert', '-e',
+            ['pass', 'insert', '-e', '-f',
              pass_path('cloud', 'aws', 'prod', 'secret-access-key')],
         ])
 
@@ -449,9 +449,9 @@ class TestAwsCredentials(CredentialManagerTestCase):
         _, out = self.quiet(manager.add_aws_credentials, 'prod', FAKE_KEY_ID,
                             FAKE_SECRET, enable_sts=False)
 
-        key_argv = ['pass', 'insert', '-e',
+        key_argv = ['pass', 'insert', '-e', '-f',
                     pass_path('cloud', 'aws', 'prod', 'access-key-id')]
-        secret_argv = ['pass', 'insert', '-e',
+        secret_argv = ['pass', 'insert', '-e', '-f',
                        pass_path('cloud', 'aws', 'prod', 'secret-access-key')]
         # Per-path value assertions are what catch a swapped pair: both
         # values are plausible secrets, so only the pairing can be wrong.
@@ -473,7 +473,7 @@ class TestAwsCredentials(CredentialManagerTestCase):
                    FAKE_SECRET, enable_sts=False)
 
         self.assertEqual(
-            self.store.stdin_for(['pass', 'insert', '-e',
+            self.store.stdin_for(['pass', 'insert', '-e', '-f',
                                   pass_path('cloud', 'aws', 'prod',
                                             'secret-access-key')]),
             f'{FAKE_SECRET}\n{FAKE_SECRET}\n')
@@ -607,9 +607,9 @@ class TestStsTokenMode(CredentialManagerTestCase):
                                 FAKE_KEY_ID, FAKE_SECRET)
 
         self.assertEqual(self.store.argvs, [
-            ['pass', 'insert', '-e',
+            ['pass', 'insert', '-e', '-f',
              pass_path('cloud', 'aws', 'prod', 'access-key-id')],
-            ['pass', 'insert', '-e',
+            ['pass', 'insert', '-e', '-f',
              pass_path('cloud', 'aws', 'prod', 'secret-access-key')],
         ])
         self.assertIn('not available', out)
@@ -687,19 +687,19 @@ class TestAzureCredentials(CredentialManagerTestCase):
 
         base = pass_path('cloud', 'azure', 'sp1')
         self.assertEqual(self.store.argvs, [
-            ['pass', 'insert', '-e', f'{base}/tenant-id'],
-            ['pass', 'insert', '-e', f'{base}/client-id'],
-            ['pass', 'insert', '-e', f'{base}/client-secret'],
+            ['pass', 'insert', '-e', '-f', f'{base}/tenant-id'],
+            ['pass', 'insert', '-e', '-f', f'{base}/client-id'],
+            ['pass', 'insert', '-e', '-f', f'{base}/client-secret'],
         ])
         # Three same-shaped opaque strings: only the pairing can be wrong.
         self.assertEqual(
-            self.store.value_for(['pass', 'insert', '-e', f'{base}/tenant-id']),
+            self.store.value_for(['pass', 'insert', '-e', '-f', f'{base}/tenant-id']),
             FAKE_TENANT)
         self.assertEqual(
-            self.store.value_for(['pass', 'insert', '-e', f'{base}/client-id']),
+            self.store.value_for(['pass', 'insert', '-e', '-f', f'{base}/client-id']),
             FAKE_CLIENT_ID)
         self.assertEqual(
-            self.store.value_for(['pass', 'insert', '-e',
+            self.store.value_for(['pass', 'insert', '-e', '-f',
                                   f'{base}/client-secret']),
             FAKE_CLIENT_SECRET)
 
@@ -763,16 +763,16 @@ class TestGcpCredentials(CredentialManagerTestCase):
 
         base = pass_path('cloud', 'gcp', 'sa1')
         self.assertEqual(self.store.argvs, [
-            ['pass', 'insert', '-m', f'{base}/service-account-key'],
-            ['pass', 'insert', '-e', f'{base}/project-id'],
+            ['pass', 'insert', '-m', '-f', f'{base}/service-account-key'],
+            ['pass', 'insert', '-e', '-f', f'{base}/project-id'],
         ])
         # Multiline insert takes the file verbatim; doubling or stripping it
         # the way the echo-mode path does would corrupt the stored JSON.
         self.assertEqual(
-            self.store.stdin_for(['pass', 'insert', '-m',
+            self.store.stdin_for(['pass', 'insert', '-m', '-f',
                                   f'{base}/service-account-key']), body)
         self.assertEqual(
-            self.store.value_for(['pass', 'insert', '-e',
+            self.store.value_for(['pass', 'insert', '-e', '-f',
                                   f'{base}/project-id']), 'my-project')
 
     def test_the_plaintext_key_file_still_exists_while_the_key_is_stored(self):
@@ -835,7 +835,7 @@ class TestApiTokens(CredentialManagerTestCase):
 
         self.quiet(manager.add_api_token, 'github', FAKE_TOKEN)
 
-        token_argv = ['pass', 'insert', '-e', pass_path('api', 'github', 'token')]
+        token_argv = ['pass', 'insert', '-e', '-f', pass_path('api', 'github', 'token')]
         self.assertEqual(self.store.argvs, [token_argv])
         self.assertEqual(self.store.value_for(token_argv), FAKE_TOKEN)
 
@@ -846,11 +846,11 @@ class TestApiTokens(CredentialManagerTestCase):
                    scopes='repo,read:org')
 
         self.assertEqual(self.store.argvs, [
-            ['pass', 'insert', '-e', pass_path('api', 'github', 'token')],
-            ['pass', 'insert', '-e', pass_path('api', 'github', 'scopes')],
+            ['pass', 'insert', '-e', '-f', pass_path('api', 'github', 'token')],
+            ['pass', 'insert', '-e', '-f', pass_path('api', 'github', 'scopes')],
         ])
         self.assertEqual(
-            self.store.value_for(['pass', 'insert', '-e',
+            self.store.value_for(['pass', 'insert', '-e', '-f',
                                   pass_path('api', 'github', 'scopes')]),
             'repo,read:org')
 
@@ -1050,3 +1050,46 @@ class TestStoreFailureIsNotAnAnswer(CredentialManagerTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GcpStoreBeforeDeleteTestCase(CredentialManagerTestCase):
+    """The ordering that prevents data loss.
+
+    add_gcp_credentials destroys the original key file at the end. Before the
+    fix, add_credential's result was discarded, so a FAILED store printed success
+    and then deleted the only copy of the key. Mutation testing showed no test
+    could catch that, so these exist.
+
+    Failure is injected through FakePassStore.observers, the seam the fixture
+    already provides: an observer that raises CalledProcessError on an `insert`
+    makes _run_pass return None exactly as a real pass rejection would.
+    """
+
+    def _fail_inserts(self):
+        def observer(argv, stdin):
+            if len(argv) > 1 and argv[1] == 'insert':
+                raise subprocess.CalledProcessError(1, argv)
+        self.store.observers.append(observer)
+
+    def test_key_file_survives_when_the_store_fails(self):
+        key_file = Path(self.tmp_home) / 'sa-key.json'
+        key_file.write_text('{"private_key": "test-not-a-real-key"}')
+        self._fail_inserts()
+        mgr = nc.CredentialManager()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            result = mgr.add_gcp_credentials('proj', 'my-project', str(key_file))
+        self.assertFalse(result, 'a failed store must not report success')
+        self.assertTrue(key_file.exists(),
+                        'the ONLY copy of the key must survive a failed store')
+        self.assertIn('left in place', err.getvalue())
+
+    def test_key_file_is_removed_only_after_both_writes_succeed(self):
+        key_file = Path(self.tmp_home) / 'sa-key2.json'
+        key_file.write_text('{"private_key": "test-not-a-real-key"}')
+        mgr = nc.CredentialManager()
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = mgr.add_gcp_credentials('proj', 'my-project', str(key_file))
+        self.assertTrue(result)
+        self.assertFalse(key_file.exists(),
+                         'a successful store should remove the plaintext')

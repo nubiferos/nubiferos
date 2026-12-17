@@ -104,16 +104,32 @@ class PassBackend:
         with open(self.audit_log, 'a') as f:
             f.write(log_entry)
     
-    def add_credential(self, path: str, value: str, multiline: bool = False):
-        """Add credential using pass"""
+    def add_credential(self, path: str, value: str, multiline: bool = False) -> bool:
+        """Add credential using pass. Returns True only if pass stored it.
+
+        Returns a bool because the result used to be discarded: a failed write
+        still printed a success banner and was still audited as ADD, so the log
+        recorded a credential that does not exist. Callers must check it.
+
+        `-f` is required. Without it, `pass insert` prompts "An entry already
+        exists ... Overwrite it? [y/N]" for an existing path and reads the answer
+        from the piped secret, so re-adding a credential consumed the secret as a
+        prompt response.
+        """
         full_path = f"{self.prefix}/{path}"
-        
+
         if multiline:
-            self._run_pass(["insert", "-m", full_path], input_data=value)
+            result = self._run_pass(["insert", "-m", "-f", full_path], input_data=value)
         else:
-            self._run_pass(["insert", "-e", full_path], input_data=f"{value}\n{value}\n")
-        
+            result = self._run_pass(["insert", "-e", "-f", full_path],
+                                    input_data=f"{value}\n{value}\n")
+
+        if result is None:
+            print(f"✗ Failed to store credential: {full_path}", file=sys.stderr)
+            return False
+
         self._audit_log_entry("ADD", full_path)
+        return True
     
     def get_credential(self, path: str) -> Optional[str]:
         """Get credential using pass"""
@@ -255,17 +271,39 @@ class CredentialManager:
         with open(key_file, 'r') as f:
             key_data = f.read()
         
-        # Store as multiline in pass
-        self.backend.add_credential(f"cloud/gcp/{name}/service-account-key", key_data, multiline=True)
-        self.backend.add_credential(f"cloud/gcp/{name}/project-id", project_id)
-        
+        # Store as multiline in pass.
+        #
+        # THE ORDER HERE IS LOAD-BEARING. The original key file is destroyed at
+        # the end of this method, so it must not be destroyed unless the key is
+        # genuinely in the store. Previously add_credential's result was
+        # discarded, so a failed write printed success and then DELETED the only
+        # copy of the key. Both writes must succeed before anything is removed.
+        stored_key = self.backend.add_credential(
+            f"cloud/gcp/{name}/service-account-key", key_data, multiline=True)
+        stored_project = self.backend.add_credential(
+            f"cloud/gcp/{name}/project-id", project_id)
+
+        if not (stored_key and stored_project):
+            print(f"✗ GCP credentials NOT added: {name}", file=sys.stderr)
+            print(f"  {key_file} has been left in place; nothing was deleted.",
+                  file=sys.stderr)
+            return False
+
         print(f"✓ GCP credentials added: {name}")
         print(f"  Workspace: {self.backend.workspace_name} ({self.backend.workspace})")
         print(f"  Retrieve with: nubifer-creds get -t gcp -n {name}")
-        
-        # Securely delete original key file
-        os.remove(key_file)
-        print(f"  Original key file securely deleted")
+
+        # Overwrite before unlinking. A plain os.remove() left the plaintext
+        # service-account key recoverable while the banner claimed otherwise.
+        # Overwriting is BEST EFFORT -- a journalling or copy-on-write filesystem,
+        # or an SSD doing wear levelling, can leave the old blocks readable -- so
+        # the wording below no longer promises more than is delivered.
+        if _shred_file(key_file):
+            print(f"  Original key file overwritten and removed")
+        else:
+            print(f"  WARNING: {key_file} still contains the plaintext key",
+                  file=sys.stderr)
+        return True
     
     def get_api_token(self, service: str) -> Optional[Dict]:
         """Get API token"""
@@ -326,6 +364,32 @@ AWS_SSO_SESSION_NAME = "nubifer"
 
 _workspace_manager_module = None
 _workspace_manager_load_attempted = False
+
+
+def _shred_file(path: str, passes: int = 3) -> bool:
+    """Overwrite a file with random bytes, then unlink it.
+
+    BEST EFFORT, and callers must not claim more. A journalling filesystem,
+    copy-on-write snapshots, or SSD wear levelling can all leave the original
+    blocks readable after this returns True. It is strictly better than a bare
+    unlink for a plaintext credential, and strictly weaker than a guarantee.
+
+    Returns False if the file could not be overwritten or removed; the caller is
+    then telling the user something that did not happen if it reports success.
+    """
+    try:
+        size = os.path.getsize(path)
+        with open(path, "r+b", buffering=0) as fh:
+            for _ in range(passes):
+                fh.seek(0)
+                fh.write(os.urandom(size))
+                fh.flush()
+                os.fsync(fh.fileno())
+        os.remove(path)
+        return True
+    except OSError as e:
+        print(f"✗ Could not securely remove {path}: {e}", file=sys.stderr)
+        return False
 
 
 def _load_workspace_manager():
