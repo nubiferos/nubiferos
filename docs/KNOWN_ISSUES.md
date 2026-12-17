@@ -12,6 +12,47 @@ This document tracks known bugs, issues, and planned fixes for NubiferOS.
 
 ## Active Issues
 
+### 🟡 HIGH: `nubifer config set` Exits 0 When the Save Fails
+**Status**: OPEN
+**Priority**: High
+**Discovered**: 2026-12-17, while covering `cmd/config.py`
+
+`_save_config` returns False and prints `✗ Failed to save config: <err>` to
+stderr. Every caller then does:
+
+    if _save_config(config):
+        typer.echo(f"✓ Set {key} = {config[key]}")
+
+and falls off the end. So on a failed write the user sees an error and the
+process **exits 0**. Three sites: `set` (`config.py:112`), `reset <key>` (`:129`),
+and the all-keys reset below it.
+
+Why it matters beyond tidiness: `nubifer config set default_region eu-west-1 &&
+echo ok` prints `ok` after failing to persist anything, and any script or
+provisioning step that checks the exit status believes the setting took. This is
+the repo's recurring defect — a failure reported as success — in production code
+rather than in a test.
+
+**Reproduced, not reasoned**: point `CONFIG_DIR` beneath a regular file so
+`mkdir(parents=True)` raises. `tests/test_config.py::TestSaveFailureIsReportedToTheUser`
+exercises all three paths and asserts the error reaches the user and no success
+line is printed. It deliberately does **not** assert the exit code: a coverage
+gate cannot fail on a wrong assertion, so a test agreeing with `exit 0` would
+make the defect permanent.
+
+**Fix**: `raise typer.Exit(1)` when `_save_config` returns False, at all three
+sites. Small, but it changes CLI behaviour, so it wants its own change with the
+exit-code expectation added to those tests in the same pass.
+
+**Also recorded here, same file**: `config.py:105` (`elif default_type == int`)
+and its `ValueError` arm at `:108-110` are **unreachable**. Every key in
+`DEFAULT_CONFIG` is `str` or `bool`, so `default_type == int` is never true.
+Coverage of `cmd/config.py` is therefore capped below 100% by dead code, and any
+test "covering" those lines would have to fake the schema and would be testing
+the fake. Either delete the branch or add an int-typed key that needs it.
+
+---
+
 ### 🟢 MEDIUM: Two Kiosk Scripts Have Zero Callers, and a Spec Task Says Otherwise
 **Status**: OPEN
 **Priority**: Medium

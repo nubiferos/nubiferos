@@ -361,3 +361,51 @@ def test_corrupt_config_file_falls_back_to_defaults_f1(cfg):
     assert "Failed to load config" in result.output
     # Defaults were substituted -- config.py:41.
     assert config._load_config() == config.DEFAULT_CONFIG
+
+
+# --- Save failure: the last uncovered reachable branch -------------------
+#
+# config.py:51-53 is `_save_config`'s `except Exception` arm. Reached by
+# pointing CONFIG_DIR beneath a regular FILE, so `CONFIG_DIR.mkdir(parents=True)`
+# raises NotADirectoryError. No mocking of open() or yaml: the failure is real.
+#
+# WHAT THESE ASSERT, AND WHAT THEY DELIBERATELY DO NOT. They assert the error
+# reaches the user and that no success line is printed. They do NOT assert the
+# exit code, because the current exit code is WRONG and pinning it would make it
+# permanent: `set` and `reset` both do `if _save_config(...): echo("✓ ...")` and
+# then fall off the end, so a failed write exits 0. `nubifer config set k v &&
+# echo ok` prints ok after failing to save. That is recorded in
+# docs/KNOWN_ISSUES.md rather than enshrined here -- a coverage gate cannot fail
+# on a wrong assertion, so a test agreeing with the defect would make it
+# permanent.
+#
+# config.py:105 and 108-110 (the int-coercion branch and its ValueError arm) are
+# NOT covered and cannot be: every key in DEFAULT_CONFIG is str or bool, so
+# `default_type == int` is unreachable with the current schema. Covering them
+# would require faking the schema, which would test the fake. Also recorded.
+
+
+class TestSaveFailureIsReportedToTheUser:
+    def _break_config_dir(self, monkeypatch, tmp_path: Path) -> None:
+        blocker = tmp_path / "a-file-not-a-dir"
+        blocker.write_text("regular file")
+        monkeypatch.setattr(config, "CONFIG_DIR", blocker / "cfg")
+        monkeypatch.setattr(config, "CONFIG_FILE", blocker / "cfg" / "cli.yaml")
+
+    def test_set_reports_the_save_failure(self, monkeypatch, tmp_path):
+        self._break_config_dir(monkeypatch, tmp_path)
+        result = invoke(["set", "default_region", "eu-west-1"])
+        assert "Failed to save config" in result.output
+        assert "✓ Set" not in result.output
+
+    def test_reset_one_key_reports_the_save_failure(self, monkeypatch, tmp_path):
+        self._break_config_dir(monkeypatch, tmp_path)
+        result = invoke(["reset", "default_region", "--yes"])
+        assert "Failed to save config" in result.output
+        assert "✓ Reset" not in result.output
+
+    def test_reset_all_reports_the_save_failure(self, monkeypatch, tmp_path):
+        self._break_config_dir(monkeypatch, tmp_path)
+        result = invoke(["reset", "--yes"])
+        assert "Failed to save config" in result.output
+        assert "✓ Reset all" not in result.output
