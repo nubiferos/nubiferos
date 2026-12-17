@@ -424,3 +424,66 @@ def test_remove_dash_y_rejected_by_backend_today():
     assert backend.calls == [
         ["nubifer-creds", "remove", "cloud/aws/myprofile", "-y"]
     ]
+
+
+# --- optional-flag plumbing: the last uncovered branches ------------------
+#
+# creds.py:40, 51, 62->64 and 76 are the `if <option>:` arms that append an
+# optional flag. Each one decides whether a user's intent reaches
+# `nubifer-creds` at all. A dropped `-w` sends a credential to the WRONG
+# workspace; a dropped `-y` turns an unattended command into one that waits on a
+# prompt nobody answers; a dropped `--json` silently gives a machine consumer
+# prose. All four fail the same way: exit 0, wrong effect.
+#
+# Patches _run_creds_script rather than subprocess: the delegation itself is
+# covered above, and what is under test here is argv assembly.
+
+
+def _capture_creds_args():
+    calls: list[list[str]] = []
+    box = {"rc": 0}
+
+    def fake(args):
+        calls.append(list(args))
+        return box["rc"]
+
+    return calls, box, fake
+
+
+class TestOptionalFlagsReachTheScript:
+    @pytest.mark.parametrize(
+        "argv,expected",
+        [
+            # add: -w and -y are the two optional arms
+            (["add", "-t", "aws", "-n", "p"], ["add", "-t", "aws", "-n", "p"]),
+            (["add", "-t", "aws", "-n", "p", "-w", "/ws"],
+             ["add", "-t", "aws", "-n", "p", "-w", "/ws"]),
+            (["add", "-t", "aws", "-n", "p", "-y"],
+             ["add", "-t", "aws", "-n", "p", "-y"]),
+            (["add", "-t", "aws", "-n", "p", "-w", "/ws", "-y"],
+             ["add", "-t", "aws", "-n", "p", "-w", "/ws", "-y"]),
+            # list: optional -t filter
+            (["list"], ["list"]),
+            (["list", "-t", "aws"], ["list", "-t", "aws"]),
+            # show: optional --json
+            (["show", "-t", "aws", "-n", "p"], ["show", "-t", "aws", "-n", "p"]),
+            (["show", "-t", "aws", "-n", "p", "--json"],
+             ["show", "-t", "aws", "-n", "p", "--json"]),
+        ],
+    )
+    def test_argv_is_exactly_this(self, argv, expected):
+        calls, _, fake = _capture_creds_args()
+        with patch.object(creds, "_run_creds_script", side_effect=fake):
+            CliRunner().invoke(creds.app, argv)
+        assert calls == [expected]
+
+    @pytest.mark.parametrize("sub", [
+        ["add", "-t", "aws", "-n", "p"], ["list"], ["show", "-t", "aws", "-n", "p"],
+    ])
+    @pytest.mark.parametrize("rc", [0, 1, 2])
+    def test_exit_code_passes_through(self, sub, rc):
+        calls, box, fake = _capture_creds_args()
+        box["rc"] = rc
+        with patch.object(creds, "_run_creds_script", side_effect=fake):
+            result = CliRunner().invoke(creds.app, sub)
+        assert result.exit_code == rc

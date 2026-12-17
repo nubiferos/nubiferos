@@ -206,3 +206,97 @@ class TestDashboardLaunch:
                 dashboard.launch(_Ctx())
         assert exc.value.code == 1
         assert capsys.readouterr().err.strip() != ""
+
+
+# --- scan: the callback and the three subcommands -------------------------
+#
+# These build an argv list from flags and then `sys.exit(_run_scan_script(argv))`.
+# Two things are worth asserting and nothing else is: the EXACT argv assembled
+# from a given flag combination, and that the script's exit code reaches the
+# caller unchanged. The scan itself is already faked at `_run_scan_script`, so
+# these patch that function rather than subprocess -- testing the flag plumbing,
+# not the delegation covered above.
+#
+# Why argv exactly: a scan invoked with the wrong flags runs a DIFFERENT scan and
+# still exits 0. Nothing downstream can tell the difference, which is why the
+# order and completeness of this list is the behaviour under test.
+
+
+def _capture_scan_args():
+    """Patch _run_scan_script, recording argv and returning a settable code."""
+    calls: list[list[str]] = []
+    box = {"rc": 0}
+
+    def fake(args):
+        calls.append(list(args))
+        return box["rc"]
+
+    return calls, box, fake
+
+
+class TestScanCallbackFlagPlumbing:
+    def test_no_flags_prints_help_and_exits_zero(self):
+        calls, _, fake = _capture_scan_args()
+        with patch.object(scan, "_run_scan_script", side_effect=fake):
+            result = runner.invoke(scan.app, [])
+        assert result.exit_code == 0
+        # The script must NOT run: no flags means nothing was asked for.
+        assert calls == []
+
+    @pytest.mark.parametrize(
+        "flags,expected",
+        [
+            (["--vuln"], ["--vuln"]),
+            (["--compliance"], ["--compliance"]),
+            (["--full"], ["--full"]),
+            (["--vuln", "--json"], ["--vuln", "--json"]),
+            (["--full", "--quiet"], ["--full", "--quiet"]),
+            (["--vuln", "--compliance"], ["--vuln", "--compliance"]),
+            (["--vuln", "--compliance", "--full", "--json", "-q"],
+             ["--vuln", "--compliance", "--full", "--json", "--quiet"]),
+        ],
+    )
+    def test_flags_become_exactly_these_script_args(self, flags, expected):
+        calls, _, fake = _capture_scan_args()
+        with patch.object(scan, "_run_scan_script", side_effect=fake):
+            runner.invoke(scan.app, flags)
+        assert calls == [expected]
+
+    @pytest.mark.parametrize("rc", [0, 1, 2, 7])
+    def test_callback_exits_with_the_script_code(self, rc):
+        calls, box, fake = _capture_scan_args()
+        box["rc"] = rc
+        with patch.object(scan, "_run_scan_script", side_effect=fake):
+            result = runner.invoke(scan.app, ["--vuln"])
+        assert result.exit_code == rc
+
+
+class TestScanSubcommands:
+    @pytest.mark.parametrize(
+        "argv,expected",
+        [
+            (["vuln"], ["--vuln"]),
+            (["vuln", "--target", "/srv"], ["--vuln", "--target", "/srv"]),
+            (["vuln", "--json", "-q"], ["--vuln", "--json", "--quiet"]),
+            (["compliance"], ["--compliance"]),
+            (["compliance", "--json"], ["--compliance", "--json"]),
+            (["full"], ["--full"]),
+            (["full", "-q"], ["--full", "--quiet"]),
+        ],
+    )
+    def test_subcommand_builds_exactly_these_args(self, argv, expected):
+        calls, _, fake = _capture_scan_args()
+        with patch.object(scan, "_run_scan_script", side_effect=fake):
+            runner.invoke(scan.app, argv)
+        assert calls == [expected]
+
+    @pytest.mark.parametrize("sub", ["vuln", "compliance", "full"])
+    @pytest.mark.parametrize("rc", [0, 1, 3])
+    def test_each_subcommand_exits_with_the_script_code(self, sub, rc):
+        """A scanner's exit code is its verdict. Collapsing it to 0 would report
+        a clean system from a scan that found problems."""
+        calls, box, fake = _capture_scan_args()
+        box["rc"] = rc
+        with patch.object(scan, "_run_scan_script", side_effect=fake):
+            result = runner.invoke(scan.app, [sub])
+        assert result.exit_code == rc
