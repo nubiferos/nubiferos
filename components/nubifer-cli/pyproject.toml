@@ -28,7 +28,19 @@ classifiers = [
     "Topic :: System :: Systems Administration",
 ]
 dependencies = [
-    "typer[all]>=0.9.0",
+    # Upper bound is load-bearing, not caution. CI resolved typer 0.29.4 while
+    # this host has 0.19.2, and somewhere in between typer DROPPED its click
+    # dependency: 0.29.4 pulls pydantic/shellingham/annotated-doc and no click,
+    # so tests/test_completion.py's `import click` failed in CI on 2026-12-17
+    # while passing locally. 0.19.x is the range these 182 tests are actually
+    # verified against; 0.20-0.29 is untested here, so it is not claimed.
+    "typer>=0.9.0,<0.20",
+    # Declared because tests/test_completion.py imports it DIRECTLY
+    # (line 52) and drives click.shell_completion. It used to arrive via typer,
+    # which is exactly why its loss went unnoticed — and locally it also resolves
+    # from the Debian python3-click system package, so a local pass was never
+    # evidence that the declared dependencies were sufficient.
+    "click>=8.0",
     "rich>=13.0.0",
     "pyyaml>=6.0",
 ]
