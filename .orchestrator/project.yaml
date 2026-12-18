@@ -134,8 +134,17 @@ vars:
 # different numbers. Sharing one let a reviewer that wedged itself in a bad shell
 # loop run for as long as the slowest test suite was allowed to.
 #
-# supervision:
-#   stall_minutes: 40
-#   model_stall_minutes: 15
-#   timeout_minutes: 120
+# Enabled 2026-12-18. These were commented out, so the 15-minute defaults
+# applied — which only began to matter when the hub started reading
+# `supervision` on the unattended path (their PR #4); before that, setting it
+# had no effect at all. The values are the ones this file already suggested.
+#
+# stall_minutes 40 covers the slowest quiet stretch of the gate: the ISO boot
+# test alone budgets 720s, and a run's deterministic stages can sit silent
+# through a squashfs extract. timeout_minutes must exceed stall_minutes or the
+# hub refuses the file.
+supervision:
+  stall_minutes: 40
+  model_stall_minutes: 15
+  timeout_minutes: 120
 

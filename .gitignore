@@ -84,14 +84,21 @@ testing/**/serial*.log
 # because a human running pytest locally generates the same cache.
 .hypothesis/
 
-# Run artifacts from `nubifer run`, regenerated every run. Committing them is
-# actively harmful: a run builds its worktree from committed state, so a stale
-# review from a PREVIOUS run reappears and the review gate counts it as a current
-# finding. That happened on 2026-12-16 -- a creds coverage run was blocked on a
+# .reviews/ IS TRACKED AGAIN as of 2026-12-18. Kept here as history, because the
+# reason it was ignored was real and the reversal is not obvious.
+#
+# It was ignored because a run builds its worktree from committed state, so a
+# stale review from a PREVIOUS run reappeared and the review gate counted it as
+# a current finding. On 2026-12-16 a creds coverage run was blocked on a
 # critical from run 20261215T035303-code-eabd70 about a file it never touched,
-# already fixed at HEAD. The repair round correctly identified it as stale and
-# APPROVED; the gate still counted it.
-.reviews/
+# already fixed at HEAD; the repair round correctly identified it as stale and
+# APPROVED, and the gate still counted it.
+#
+# The hub closed that hole in 670b36a (the approved-on-no-evidence case), and
+# reports the earlier advice to ignore this directory as premature. Tracking it
+# restores the diagnosability that ignoring it cost — a failed gate can be
+# replayed from the reports that produced it, which is the whole reason the
+# reports exist.
 
 # Coverage and pytest caches, anywhere in the tree.
 #
