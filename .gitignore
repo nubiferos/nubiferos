@@ -92,3 +92,18 @@ testing/**/serial*.log
 # already fixed at HEAD. The repair round correctly identified it as stale and
 # APPROVED; the gate still counted it.
 .reviews/
+
+# Coverage and pytest caches, anywhere in the tree.
+#
+# These were ignored per-component: components/nubifer-cli/.gitignore:35-36
+# covers its own .coverage and .pytest_cache/, and nothing covered anyone else.
+# So every component that newly gets coverage work re-exposes its artifacts —
+# components/credential-manager/.coverage appeared untracked after d501dd4
+# ("test(creds): cover PassBackend and CredentialManager"), which is the same
+# shape as the .hypothesis/ incident recorded above: a run commits whatever a
+# stage produced. A general rule cannot go stale as components are added; a
+# per-directory one has to be remembered each time, and was not.
+.coverage
+.coverage.*
+coverage.xml
+.pytest_cache/

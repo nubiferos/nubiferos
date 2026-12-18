@@ -41,9 +41,6 @@
 #     `requires` makes an absent ISO FAIL the stage instead of skipping it.
 #   * the py_compile sweep — proves files parse. Any logic error still compiles,
 #     so red would stay green for the defects the pipeline exists to catch.
-#   * the nubifer-cli pytest+hypothesis job — needs typer/rich/pyyaml/hypothesis
-#     from pip, which PEP 668 blocks on this host. CI installs them and runs it
-#     there.
 #   * tests/security/*.sh — most of those assert that a script CONTAINS a string
 #     rather than that it behaves. They are task.md's subject, not a trustworthy
 #     gate; putting them here would be adding checks that cannot fail.
@@ -158,7 +155,12 @@ echo "── components/nubifer-cli (pytest + hypothesis) ───────�
 #     hand on 2026-12-15, so nothing needs installing.
 #   - the package is a src/ layout, so it never needed installing at all.
 #     PYTHONPATH=src is enough, where CI uses `pip install -e '.[dev]'`.
-# Measured before claiming it: 29 passed in 1.64s.
+# The suite's size is deliberately not restated here. This said "29 passed in
+# 1.64s" while the suite was reporting 182 — the same stale-claim shape this
+# file already removed from the selftest tier two paragraphs up, and the reason
+# the exclusions list above still named this tier long after it was added. A
+# number maintained by hand beside a command that prints its own is a claim
+# nothing verifies.
 #
 # This matters beyond tidiness. components/nubifer-cli is where this project's
 # remaining FEATURE work lives (.kiro/specs/nubifer-unified-cli, 24 open tasks),
