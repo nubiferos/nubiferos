@@ -67,11 +67,27 @@
 # the run" warning on --in-place has nothing to undo. A pipeline with a model
 # stage should keep its worktree.
 #
-# NOTE A DISAGREEMENT between plan and run, reported to the hub: `plan --check`
-# resolves `requires` against the PROJECT workspace, so with the ISO present it
-# prints "Ready to start" and exits 0 — then the run refuses, because it resolves
-# the same glob against the worktree. The free check that exists to predict the
-# run does not predict this one.
+# THE plan/run DISAGREEMENT IS FIXED (re-checked 2026-12-18). It used to be that
+# `plan --check` resolved `requires` against the PROJECT workspace, printed
+# "Ready to start" and exited 0, and then the run refused — the free check that
+# exists to predict the run did not predict this one. The hub has since fixed it.
+# With the ISO present but uncommitted, `plan --check` now reports:
+#
+#   ✓ free iso_contents   deterministic
+#     NOT COMMITTED — the run builds its worktree from committed state, so it
+#     will not see: ['output/NubiferOS-...-amd64.iso']
+#   Not ready — 1 input(s) exist here but are NOT COMMITTED
+#
+# which is the run's actual behaviour, predicted for free. Verified the other
+# half too: `nubifer run verify_iso --in-place` then completed 2/2 stages, exit 0.
+#
+# ONE RESIDUAL IMPRECISION, worth knowing before you follow the advice. That
+# output ends with "Commit them and run this again", which is the right remedy
+# in general and the wrong one here: the input is a 1.08GB ISO in a gitignored
+# directory and committing it is exactly what must not happen. For THIS pipeline
+# the remedy is `--in-place`, not a commit. The message is generic hub guidance,
+# not a statement about this pipeline, so read it as "the worktree will not see
+# this" and reach for --in-place.
 #
 # Nothing here is metered. Run it as often as you like; it spends nothing.
 #   nubifer plan verify_iso --check          # free; see the caveat above
