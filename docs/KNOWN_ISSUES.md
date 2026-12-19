@@ -456,9 +456,34 @@ needs a human.
   tool says it answers. If you ran it before that date and got NOT BOOTABLE on
   a disk you believed was fine, re-run it — the honest answer may be 3.
 
-What remains is the middle: nothing drives Calamares itself, so a sequencing
-regression between "ISO boots" and "disk is bootable" is still invisible until
-someone installs by hand.
+**The middle now exists (2026-12-19)**: `testing/test-iso-install.sh` drives
+Calamares unattended over QMP and runs three stages — the install itself, then
+`verify-installed-disk.py` on the result, then booting that disk with no
+install medium attached. All three have passed against real ISOs:
+
+    ✓ bootloader present: EFI/BOOT/BOOTX64.EFI
+    ✓ bootloader present: EFI/NUBIFE~1/GRUBX64.EFI
+    ✓ partition 2 is LUKS1 (22.2GiB) — GRUB can read it
+    BOOTABLE / ENCRYPTED
+
+and, booting that disk:
+
+    BdsDxe: starting Boot0009 "nubiferos" .../EFI\nubiferos\shimx64.efi
+    Welcome to GRUB!
+    Enter passphrase for hd0,gpt2 (...)        Slot 0 opened
+
+Stage 3 asserts the passphrase PROMPT on the serial console rather than "some
+frame rendered" — a prompt proves the firmware handed off, GRUB ran, and GRUB
+could read the LUKS1 header, which is the whole reason this project uses LUKS1
+over LUKS2 and was never tested before.
+
+**Still open until it gates.** The step exists in Test ISO behind an
+`install_test` dispatch input, so it does not yet block a release. Promoting it
+is one `if:` removal, deliberately not done until a build proves the guest's
+install markers fire unattended — gating releases on a signal that silently
+never fires would be worse than no gate at all. Three wrong signals have
+already been tried and corrected (a guessed log string, a guessed mount path,
+and waiting for a root unmount that never happens).
 
 **Related**: issue #12, and the firmware policy in CLAUDE.md.
 
