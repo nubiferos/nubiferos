@@ -107,11 +107,24 @@ for _ in $(seq 1 240); do
                 started_emitted=1
             fi
 
+            # These patterns come from `strings` on the shipped
+            # libcalamares.so.3.3.8 and the finished viewmodule, not from
+            # guesswork. The first version guessed "All jobs complete" and
+            # friends; none of those strings exist in Calamares 3.3, so a
+            # verified-good install reported no outcome at all.
+            #
             # Failure first: a run that both errors and reaches a "finished"
             # page must report the error, not the page.
-            if grep -qiE 'Installation failed|Job .* failed|JobQueue failed|installation-failed' "$CL" 2>/dev/null; then
+            #
+            #   "Job failed (%1)"                  libcalamares
+            #   "External command failed to..."    libcalamares
+            #   onInstallationFailed               finished viewmodule slot,
+            #                                      logged via Q_FUNC_INFO
+            #   JobThread::finalize()              runs when the queue is done
+            if grep -qiE 'Job failed \(|External command failed|onInstallationFailed|installation-failed' \
+                 "$CL" 2>/dev/null; then
                 outcome="failed"
-            elif grep -qiE 'All jobs complete|Installation completed successfully|Jobs finished' "$CL" 2>/dev/null; then
+            elif grep -qE 'JobThread::finalize|The installation of .* is complete' "$CL" 2>/dev/null; then
                 outcome="finished"
             fi
 
@@ -120,7 +133,7 @@ for _ in $(seq 1 240); do
                 # The matched line, verbatim: these patterns were written
                 # against Calamares 3.3 without a log in hand, so a run that
                 # matches nothing still has to teach us the real phrasing.
-                grep -iE 'Installation failed|Job .* failed|All jobs complete|Installation completed successfully|Jobs finished' \
+                grep -iE 'Job failed \(|External command failed|onInstallationFailed|JobThread::finalize|The installation of .* is complete' \
                     "$CL" 2>/dev/null | tail -5 > "$SERIAL" 2>/dev/null || true
                 [ "$outcome" = "failed" ] && dump_diagnostics
                 exit 0
