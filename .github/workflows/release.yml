@@ -351,19 +351,41 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+    # Three outcomes, reported as three different things. This used to run curl
+    # with no -f and no status check and then unconditionally print
+    # "✓ Website rebuild triggered", so a 401 (bad token), 404 (repo or
+    # permission) or 422 (bad event_type) all showed the tick — and the release
+    # summary claimed the rebuild regardless. The receiving contract is
+    # confirmed: nubiferos/website/.github/workflows/hugo.yml listens for
+    # `repository_dispatch: types: [new-release]`, which is what is sent here.
     - name: Trigger website rebuild
+      id: website
       env:
         WEBSITE_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
       run: |
-        if [ -n "$WEBSITE_TOKEN" ]; then
-          curl -X POST \
-            -H "Authorization: token $WEBSITE_TOKEN" \
-            -H "Accept: application/vnd.github.v3+json" \
-            https://api.github.com/repos/nubiferos/website/dispatches \
-            -d '{"event_type": "new-release", "client_payload": {"version": "${{ steps.version.outputs.version }}"}}'
-          echo "✓ Website rebuild triggered"
+        if [ -z "$WEBSITE_TOKEN" ]; then
+          echo "result=no-token" >> $GITHUB_OUTPUT
+          echo "::warning title=Website NOT rebuilt::WEBSITE_DISPATCH_TOKEN is not configured, so no dispatch was sent. The release is published but the site still advertises the previous version. Trigger it manually: gh workflow run hugo.yml -R nubiferos/website"
+          exit 0
+        fi
+
+        code=$(curl -sS -o /tmp/dispatch.out -w '%{http_code}' -X POST \
+          -H "Authorization: token $WEBSITE_TOKEN" \
+          -H "Accept: application/vnd.github.v3+json" \
+          https://api.github.com/repos/nubiferos/website/dispatches \
+          -d '{"event_type": "new-release", "client_payload": {"version": "${{ steps.version.outputs.version }}"}}')
+
+        # GitHub answers a successful repository_dispatch with 204 No Content.
+        if [ "$code" = "204" ]; then
+          echo "result=dispatched" >> $GITHUB_OUTPUT
+          echo "✓ Website rebuild dispatched (HTTP 204)"
+          echo "  A 204 means GitHub ACCEPTED the dispatch, not that the rebuild"
+          echo "  succeeded. Confirm with: gh run list -R nubiferos/website --limit 3"
         else
-          echo "⚠️ No WEBSITE_DISPATCH_TOKEN configured"
+          echo "result=failed" >> $GITHUB_OUTPUT
+          echo "::error title=Website rebuild dispatch FAILED::HTTP $code from the dispatches API. The release is published but the site was not rebuilt. Response body below."
+          cat /tmp/dispatch.out
+          exit 1
         fi
 
     - name: Release summary
@@ -382,7 +404,7 @@ jobs:
         1. ✅ Promoted staging ISO to production (s3://nubiferos-iso/prod/)
         2. ✅ Created git tag: ${{ steps.version.outputs.release_tag }}
         3. ✅ Created GitHub Release with assets
-        4. ✅ Triggered website rebuild
+        4. Website rebuild: ${{ steps.website.outputs.result == 'dispatched' && '✅ dispatched (confirm the run landed in nubiferos/website)' || (steps.website.outputs.result == 'no-token' && '⚠️ NOT sent — WEBSITE_DISPATCH_TOKEN not configured' || '❌ dispatch FAILED — the site still shows the previous version') }}
 
         ## Production URLs
         \`\`\`
