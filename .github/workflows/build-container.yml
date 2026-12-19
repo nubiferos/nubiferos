@@ -63,6 +63,8 @@ jobs:
         push: ${{ inputs.push }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
+        secrets: |
+          gh_token=${{ secrets.NUBIFERAI_TOKEN }}
         build-args: |
           NUBIFEROS_VERSION=${{ steps.version.outputs.version }}
         cache-from: type=gha

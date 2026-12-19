@@ -13,7 +13,25 @@
 FROM debian:bookworm-slim AS nubiferai-src
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-RUN git clone --branch trunk --depth 1 https://github.com/nubiferos/nubiferai.git /src
+# nubiferos/nubiferai is a PRIVATE repository. An unauthenticated clone exits
+# 128, which is how every release since this job was added has failed the
+# build-container job while the release itself went green — the error said
+# only "exit code: 128" and named no cause.
+#
+# Pass a token with read access to that repo as a BuildKit secret:
+#   docker build --secret id=gh_token,env=NUBIFERAI_TOKEN ...
+# GITHUB_TOKEN will NOT do: it is scoped to this repository only.
+RUN --mount=type=secret,id=gh_token,required=false \
+    set -e; \
+    if [ -s /run/secrets/gh_token ]; then \
+        git clone --branch trunk --depth 1 \
+            "https://x-access-token:$(cat /run/secrets/gh_token)@github.com/nubiferos/nubiferai.git" /src; \
+    else \
+        echo "ERROR: no gh_token build secret, and nubiferos/nubiferai is private." >&2; \
+        echo "       Supply a PAT with read access to it, or make the repo public." >&2; \
+        echo "       GITHUB_TOKEN cannot read another private repository." >&2; \
+        exit 1; \
+    fi
 
 # Stage 2: Final image
 FROM debian:bookworm-slim
