@@ -132,17 +132,27 @@ for _ in $(seq 1 240); do
             # evidence verify-installed-disk.py checks, available from inside
             # the guest, and it cannot be invalidated by a wording change.
             if [ -z "$outcome" ]; then
-                _t="$(ls -d /tmp/calamares-root-* 2>/dev/null | head -1)"
-                if [ -z "$bootloader_seen" ] && [ -n "$_t" ] \
-                   && find "$_t/boot/efi/EFI" -iname 'grubx64.efi' -o -iname 'bootx64.efi' 2>/dev/null \
-                      | grep -q . ; then
+                # Find the target by ASKING THE KERNEL, not by guessing a path.
+                # A /tmp/calamares-root-* glob found nothing on a real install
+                # that completed perfectly, so neither marker fired. The repo's
+                # own calamares-fix-dev-mounts.sh has always read `mount` for
+                # this; copying what demonstrably works beats a second guess.
+                _t="$(mount 2>/dev/null | grep -i calamares \
+                      | grep -E ' type (ext4|btrfs|xfs) ' | awk '{print $3}' | head -1)"
+                # The ESP is whatever vfat is mounted under that target.
+                _esp="$(mount 2>/dev/null | grep -E ' type vfat ' \
+                        | awk '{print $3}' | grep -i calamares | head -1)"
+                [ -z "$_esp" ] && [ -n "$_t" ] && _esp="$_t/boot/efi"
+
+                if [ -z "$bootloader_seen" ] && [ -n "$_esp" ] \
+                   && find "$_esp" \( -iname 'grubx64.efi' -o -iname 'bootx64.efi' \) \
+                           2>/dev/null | grep -q . ; then
                     bootloader_seen=1
                     emit "bootloader-installed"
                 fi
-                if [ -n "$bootloader_seen" ]; then
-                    if [ -z "$_t" ] || ! mountpoint -q "$_t" 2>/dev/null; then
-                        outcome="finished"
-                    fi
+                if [ -n "$bootloader_seen" ] && [ -z "$_t" ]; then
+                    # target no longer mounted: the umount module has run
+                    outcome="finished"
                 fi
             fi
 
@@ -173,6 +183,14 @@ for _ in $(seq 1 240); do
         done
 
         emit "install-outcome-unknown (timed out watching the installer)"
+        # Say what the target looked like, so a wrong path announces itself
+        # instead of silently producing no markers — which is exactly how the
+        # previous version failed.
+        {
+            echo "--- mounts containing 'calamares' ---"
+            mount 2>/dev/null | grep -i calamares || echo "    (none)"
+            echo "--- bootloader_seen=${bootloader_seen:-no} ---"
+        } > "$SERIAL" 2>/dev/null || true
         dump_diagnostics
         exit 0
     fi
