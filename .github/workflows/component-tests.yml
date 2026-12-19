@@ -132,6 +132,13 @@ jobs:
       # Calamares STARTS, and verify-iso-contents proves the shipped FILES match
       # source. A list that cannot resolve is invisible to both.
       #
+      # The install harness's button locator has produced three false
+      # positives, each of which killed a healthy VM install and reported the
+      # half-built disk as unbootable. These synthetic frames reproduce all of
+      # them and cost nothing to run — no VM, no ISO, no artifacts.
+      - name: Install-harness button locator
+        run: python3 testing/test-find-button.py
+
       # Resolving it takes seconds and needs no VM. It must run against Debian,
       # not the runner: linux-headers-amd64 exists in Debian and not in Ubuntu,
       # so resolving on the host invents failures and could hide real
