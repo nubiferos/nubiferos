@@ -41,6 +41,26 @@ set -u
 
 ISO_PATH="${1:?usage: test-iso-install.sh <iso> [artifacts-dir]}"
 ART_DIR="${2:-install-test-artifacts}"
+
+# A 25GB target disk must not land on a tmpfs. On this project's workstation
+# /tmp is a 31GB tmpfs with a user quota — it is RAM — and a series of install
+# runs staged there filled it, at which point every command on the box started
+# failing, including the ones that would have diagnosed it. The disk image is
+# the single biggest thing this harness creates; refuse to put it somewhere
+# that cannot hold it rather than discovering that 22GB in.
+check_not_tmpfs() {
+    local dir="$1" fstype
+    fstype="$(stat -f -c %T "$dir" 2>/dev/null)" || return 0
+    case "$fstype" in
+        tmpfs|ramfs)
+            echo "ERROR: $dir is on $fstype — that is RAM, not disk."
+            echo "       This harness writes a ${DISK_SIZE:-25G} disk image plus screenshots."
+            echo "       Pass an artifacts directory on real storage, e.g."
+            echo "         test-iso-install.sh <iso> /var/tmp/nubiferos-vm/run1"
+            return 1 ;;
+    esac
+    return 0
+}
 QEMU_RAM="${QEMU_RAM:-4096}"
 DISK_SIZE="${DISK_SIZE:-25G}"
 LUKS_PASS="${LUKS_PASS:-nubiferos123}"
@@ -115,6 +135,7 @@ else
 fi
 
 mkdir -p "$ART_DIR"
+check_not_tmpfs "$ART_DIR" || exit 2
 SERIAL_LOG="$ART_DIR/serial.log"
 BOOT2_SERIAL="$ART_DIR/serial-installed.log"
 # The QMP socket does NOT live in the artifacts dir. A UNIX socket path is
