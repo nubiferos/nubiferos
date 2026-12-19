@@ -308,7 +308,7 @@ advance_until_stuck() {
 install_steps() {
     if [ -n "${STEPS_FILE:-}" ]; then cat "$STEPS_FILE"; return; fi
     cat <<'STEPS'
-wait 10
+wait 20
 activate
 advance 6
 click 0.4320 0.5588
@@ -372,9 +372,18 @@ while read -r verb arg; do
     case "$verb" in
         wait)  sleep "$arg" ;;
         click) qmp click $arg || echo "  note: step $n (click $arg) did not send" ;;
-        # One click on a neutral part of the page, purely to activate the
-        # window. Without it the first meaningful click is swallowed.
-        activate) qmp click 0.352 0.375 || echo "  note: step $n could not activate" ;;
+        # One click purely to activate the window — on the BRANDING SIDEBAR,
+        # which is inert. It used to click the middle of the page at
+        # 0.352 0.375, which on the Welcome page is close enough to the
+        # language combo to open its dropdown. The consequences were not
+        # subtle: the popup covered the page buttons (two frames with no
+        # primary button), then the locator found the popup's blue-HIGHLIGHTED
+        # list item, clicked it, and the installer switched to Norwegian —
+        # "Plassering", "Tilbake", "Neste" — for the rest of the run.
+        #
+        # The sidebar is solid branding colour on every page, so a click there
+        # activates the window and does nothing else.
+        activate) qmp click 0.1734 0.5625 || echo "  note: step $n could not activate" ;;
         advance)  advance_until_stuck "${arg:-8}" ;;
         button)   click_primary_button || echo "  note: step $n found no button" ;;
         # No dialog is a normal outcome, not a failure: it only means the
