@@ -37,6 +37,23 @@ autologin config in configure-installer-autostart.sh is dead there; GDM is
 re-enabled post-install). Do NOT remove the getty autologin — it is the boot
 path. All reboot-on-exit bombs in the session files were removed.
 
+**Driving the live installer from a harness (Dec 2026):**
+The bare-X kiosk has no window manager, so *nothing ever activates the
+Calamares window*. Until something clicks it, keyboard input goes nowhere:
+measured on the 0.1.7 ISO, six Alt+N presses and four Tabs produced
+byte-identical frames, and moving the pointer over the window did not help.
+One click advanced the page — and Alt+N worked on the page after that. So:
+
+- The VM needs `-usb -device usb-tablet`. QEMU's default mouse is relative,
+  so a harness can neither know nor set where the guest pointer is.
+- The FIRST click is consumed activating the window. Counting clicks lands a
+  page short; advance until the frame stops changing instead.
+- Compare *screenshots*, not just frame hashes — a hash changes when only the
+  mouse cursor moved, which reads as "the page advanced" and is not.
+
+`testing/test-iso-install.sh` encodes all of this; `testing/lib/qmp.py` is the
+pointer/keyboard/screenshot client.
+
 **Do NOT re-add:**
 - `build/setup-calamares-minimal.sh` to CI — it overwrites the curated
   installer/calamares/ configs (shipped broken ISOs for months)
