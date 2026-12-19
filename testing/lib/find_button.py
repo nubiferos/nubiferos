@@ -61,6 +61,15 @@ def read_ppm(path):
 MIN_BTN_W = 40
 MAX_BTN_W = 300
 
+# The branding sidebar carries its own permanently-visible blue buttons —
+# "About" and "Debug" — in exactly the button colour, at the very bottom of
+# the screen, on every page including the install progress page. Until now the
+# right answer came out only because "rightmost wins" happened to beat them;
+# on a page with no Next button at all they are what gets found. Anything
+# living entirely inside the sidebar is not a page button. Sidebar occupies
+# x < 318 of 1280 on the observed layout; 0.26 leaves a little margin.
+SIDEBAR_FRAC = 0.26
+
 
 def is_button_blue(r, g, b):
     """Calamares' primary button fill: a saturated mid blue (~#2a7fd4).
@@ -75,6 +84,7 @@ def is_button_blue(r, g, b):
 def find(path, debug=False, dialog=False):
     w, h, px = read_ppm(path)
     runs = []                       # (y, xstart, xend)
+    bar_rows = set()                # rows holding an over-wide blue run
     for y in range(h - 1, int(h * 0.3), -1):
         row = y * w * 3
         x, start = 0, None
@@ -84,8 +94,17 @@ def find(path, debug=False, dialog=False):
                 if start is None:
                     start = x
             else:
-                if start is not None and MIN_BTN_W <= x - start <= MAX_BTN_W:
-                    runs.append((y, start, x))
+                if start is not None:
+                    width = x - start
+                    if width > MAX_BTN_W:
+                        # A blue run too wide to be a button means this row is
+                        # a BAR. The install progress bar's own fill is split
+                        # into segments by the "78%" label drawn over it, and
+                        # a segment can land inside button width — so judging
+                        # runs one at a time is not enough. Condemn the row.
+                        bar_rows.add(y)
+                    elif width >= MIN_BTN_W and x > w * SIDEBAR_FRAC:
+                        runs.append((y, start, x))
                 start = None
         if start is not None and MIN_BTN_W <= w - start <= MAX_BTN_W:
             runs.append((y, start, w))
@@ -94,6 +113,7 @@ def find(path, debug=False, dialog=False):
         # This break is why --dialog first found nothing at all.
         if not dialog and runs and y < min(r[0] for r in runs) - 60:
             break
+    runs = [r for r in runs if r[0] not in bar_rows]
     if not runs:
         return None
     bottom = max(r[0] for r in runs)
