@@ -150,10 +150,20 @@ jobs:
           fi
           echo "resolving against the declared base: debian:${BASE}"
 
+          # setup-python's interpreter carries no PyYAML, so the first run of
+          # this gate died on `import yaml` before it ever reached apt. It
+          # failed loudly, which is why this was caught — but a gate that
+          # cannot read its own input is not testing anything.
+          pip install --quiet pyyaml
+
           LIST=$(python3 -c "
           import yaml
           d = yaml.safe_load(open('installer/calamares/modules/packages.conf'))
           print(' '.join(d['operations'][0]['install']))")
+          if [ -z "$(echo "$LIST" | tr -d '[:space:]')" ]; then
+            echo '::error title=Package list came back empty::packages.conf parsed to zero packages. apt would happily "satisfy" an empty list, so this is failed rather than passed.'
+            exit 1
+          fi
           echo "declared packages: $(echo $LIST | wc -w)"
 
           docker run --rm "debian:${BASE}" bash -c "
