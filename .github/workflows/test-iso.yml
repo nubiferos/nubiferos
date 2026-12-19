@@ -13,11 +13,6 @@ on:
         description: 'Build commit SHA (leave empty for latest)'
         required: false
         type: string
-      install_test:
-        description: 'Also run the full install test (drives Calamares, ~30 min)'
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   id-token: write
@@ -209,10 +204,17 @@ jobs:
     # weeks. When this step is asked for and fails, the build is marked
     # test-failed, which is the correct answer to "the ISO did not install".
     #
-    # Promote to automatic once a run has passed: drop the `if` and it becomes
-    # the gate that 0.1.7 needed.
-    - name: Full install test (opt-in)
-      if: inputs.install_test
+    # PROMOTED 2026-12-19 after a full PASS on NubiferOS-0.1.9-68b3c92:
+    #   stage 1  install-started -> bootloader-installed -> install-finished
+    #   stage 2  BOOTABLE / ENCRYPTED, both EFI binaries, LUKS1 root
+    #   stage 3  firmware -> shimx64.efi -> GRUB -> read the LUKS1 header
+    #
+    # It is now MANDATORY. This job's status is what stamps a build
+    # "tested" in builds.json, and the release workflow refuses to ship
+    # anything not stamped — so an ISO that cannot be installed can no
+    # longer reach a release, which is exactly how 0.1.7 shipped
+    # un-installable while every check was green.
+    - name: Full install test
       # Must exceed the harness's own ceilings, or CI kills the step before the
       # harness can reach a verdict and the result reads as infrastructure
       # noise rather than the ISO's answer. Worst case: up to 15 min waiting
@@ -224,7 +226,7 @@ jobs:
         bash testing/test-iso-install.sh "output/${ISO_FILE}" install-test-artifacts
 
     - name: Upload install test artifacts
-      if: always() && inputs.install_test
+      if: always()
       uses: actions/upload-artifact@v7
       with:
         name: install-test-artifacts
