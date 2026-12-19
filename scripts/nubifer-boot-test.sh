@@ -140,8 +140,9 @@ for _ in $(seq 1 240); do
                 _t="$(mount 2>/dev/null | grep -i calamares \
                       | grep -E ' type (ext4|btrfs|xfs) ' | awk '{print $3}' | head -1)"
                 # The ESP is whatever vfat is mounted under that target.
-                _esp="$(mount 2>/dev/null | grep -E ' type vfat ' \
-                        | awk '{print $3}' | grep -i calamares | head -1)"
+                _esp_mounted="$(mount 2>/dev/null | grep -E ' type vfat ' \
+                                | awk '{print $3}' | grep -i calamares | head -1)"
+                _esp="$_esp_mounted"
                 [ -z "$_esp" ] && [ -n "$_t" ] && _esp="$_t/boot/efi"
 
                 if [ -z "$bootloader_seen" ] && [ -n "$_esp" ] \
@@ -150,8 +151,17 @@ for _ in $(seq 1 240); do
                     bootloader_seen=1
                     emit "bootloader-installed"
                 fi
-                if [ -n "$bootloader_seen" ] && [ -z "$_t" ]; then
-                    # target no longer mounted: the umount module has run
+                # Completion is the ESP being UNMOUNTED, not the target root
+                # disappearing. Measured: Calamares unmounts the submounts
+                # (/boot/efi, /run, /proc, /dev/pts, all exit 0) and then keeps
+                # the root mounted while it sits on the finished page, so
+                # "target is gone" is a condition that never arrives. The
+                # install had completed perfectly and no marker fired.
+                #
+                # The ESP vanishing means the umount module ran, which is the
+                # last exec step in settings.conf — and by then the bootloader
+                # is already on it, which we checked above.
+                if [ -n "$bootloader_seen" ] && [ -z "$_esp_mounted" ]; then
                     outcome="finished"
                 fi
             fi
