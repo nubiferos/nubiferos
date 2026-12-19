@@ -75,6 +75,7 @@ for _ in $(seq 1 240); do
             return 1
         }
         started_emitted=""
+        bootloader_seen=""
         outcome=""
 
         dump_diagnostics() {
@@ -107,25 +108,42 @@ for _ in $(seq 1 240); do
                 started_emitted=1
             fi
 
-            # These patterns come from `strings` on the shipped
-            # libcalamares.so.3.3.8 and the finished viewmodule, not from
-            # guesswork. The first version guessed "All jobs complete" and
-            # friends; none of those strings exist in Calamares 3.3, so a
-            # verified-good install reported no outcome at all.
-            #
-            # Failure first: a run that both errors and reaches a "finished"
-            # page must report the error, not the page.
-            #
-            #   "Job failed (%1)"                  libcalamares
-            #   "External command failed to..."    libcalamares
-            #   onInstallationFailed               finished viewmodule slot,
-            #                                      logged via Q_FUNC_INFO
-            #   JobThread::finalize()              runs when the queue is done
+            # FAILURE comes from the log. These strings are real — taken from
+            # `strings` on the shipped libcalamares.so.3.3.8 and the finished
+            # viewmodule — and Calamares logs them via Q_FUNC_INFO like every
+            # other cDebug site.
             if grep -qiE 'Job failed \(|External command failed|onInstallationFailed|installation-failed' \
                  "$CL" 2>/dev/null; then
                 outcome="failed"
-            elif grep -qE 'JobThread::finalize|The installation of .* is complete' "$CL" 2>/dev/null; then
-                outcome="finished"
+            fi
+
+            # SUCCESS does NOT come from the log, because no string in
+            # Calamares 3.3 reliably means "the install finished". The
+            # previous attempt used JobThread::finalize() and was badly wrong:
+            # it fires near the START of the run. A harness trusting it powered
+            # a VM off at 3%, mid "Creating new root partition", and then
+            # correctly reported the half-built disk as NOT BOOTABLE — making a
+            # healthy ISO look broken.
+            #
+            # Observe the state instead. Calamares mounts the target at
+            # /tmp/calamares-root-*; success is the bootloader actually being
+            # on the target's ESP, and then the target being unmounted by the
+            # umount module at the end of the sequence. That is the same
+            # evidence verify-installed-disk.py checks, available from inside
+            # the guest, and it cannot be invalidated by a wording change.
+            if [ -z "$outcome" ]; then
+                _t="$(ls -d /tmp/calamares-root-* 2>/dev/null | head -1)"
+                if [ -z "$bootloader_seen" ] && [ -n "$_t" ] \
+                   && find "$_t/boot/efi/EFI" -iname 'grubx64.efi' -o -iname 'bootx64.efi' 2>/dev/null \
+                      | grep -q . ; then
+                    bootloader_seen=1
+                    emit "bootloader-installed"
+                fi
+                if [ -n "$bootloader_seen" ]; then
+                    if [ -z "$_t" ] || ! mountpoint -q "$_t" 2>/dev/null; then
+                        outcome="finished"
+                    fi
+                fi
             fi
 
             if [ -n "$outcome" ]; then
