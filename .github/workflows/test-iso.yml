@@ -13,6 +13,11 @@ on:
         description: 'Build commit SHA (leave empty for latest)'
         required: false
         type: string
+      install_test:
+        description: 'Also run the full install test (drives Calamares, ~30 min)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   id-token: write
@@ -189,6 +194,39 @@ jobs:
           boot-test-artifacts/serial.log
           boot-test-artifacts/events.log
           boot-test-artifacts/*.ppm
+        retention-days: 30
+        if-no-files-found: ignore
+
+    # The full install: drives Calamares, then verifies and boots the disk it
+    # produced. Opt-in rather than automatic, because the keystroke
+    # choreography has not yet been validated against a passing run — gating
+    # releases on an untuned script would fail builds for the script's reasons
+    # instead of the ISO's.
+    #
+    # It is NOT wrapped in continue-on-error. A step that always concludes
+    # success reports nothing, and this repo has already been bitten by exactly
+    # that: continue-on-error made a failing gitleaks job read as passing for
+    # weeks. When this step is asked for and fails, the build is marked
+    # test-failed, which is the correct answer to "the ISO did not install".
+    #
+    # Promote to automatic once a run has passed: drop the `if` and it becomes
+    # the gate that 0.1.7 needed.
+    - name: Full install test (opt-in)
+      if: inputs.install_test
+      timeout-minutes: 55
+      run: |
+        ISO_FILE="${{ steps.find_iso.outputs.iso_file }}"
+        bash testing/test-iso-install.sh "output/${ISO_FILE}" install-test-artifacts
+
+    - name: Upload install test artifacts
+      if: always() && inputs.install_test
+      uses: actions/upload-artifact@v7
+      with:
+        name: install-test-artifacts
+        path: |
+          install-test-artifacts/serial.log
+          install-test-artifacts/serial-installed.log
+          install-test-artifacts/*.ppm
         retention-days: 30
         if-no-files-found: ignore
 
