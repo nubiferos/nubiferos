@@ -170,6 +170,32 @@ wait_for_marker() {
 }
 
 # ---- the choreography ------------------------------------------------------
+# Click Next until the page stops changing. Counting clicks does not work:
+# the first click is consumed ACTIVATING the window, so a fixed count lands a
+# page short — measured, by a run that typed a passphrase into the keyboard
+# page and never noticed. Advancing until the frame is stable is
+# self-correcting and survives a page being added or removed.
+NEXT_X=0.8625
+NEXT_Y=0.7963
+advance_until_stuck() {
+    local max="${1:-8}" prev="" h i
+    for i in $(seq 1 "$max"); do
+        qmp click "$NEXT_X" "$NEXT_Y" > /dev/null 2>&1 || true
+        sleep 7
+        qmp shot "$ART_DIR/adv-$$-$i.ppm" > /dev/null 2>&1 || true
+        h="$(md5sum "$ART_DIR/adv-$$-$i.ppm" 2>/dev/null | cut -c1-8)"
+        if [ -n "$h" ] && [ "$h" = "$prev" ]; then
+            echo "    page stable after $i clicks"
+            return 0
+        fi
+        prev="$h"
+    done
+    # Not an error here: the caller decides. Say it plainly rather than
+    # letting "still moving" pass as "arrived".
+    echo "    note: page was STILL changing after $max clicks"
+    return 0
+}
+
 # One step per line: `wait N`, `click FX FY`, `move FX FY`,
 # `key <combo>[,<combo>...]`, `type <text>`. Coordinates are FRACTIONS of the
 # display, so they survive a resolution change.
@@ -189,8 +215,16 @@ wait_for_marker() {
 #
 # Coordinates measured from a real 0.1.7 installer at 1280x800:
 #   Next button          1104,637  -> 0.8625 0.7963
-#   Passphrase field      553,447  -> 0.4320 0.5588
-#   Confirm passphrase    778,447  -> 0.6078 0.5588
+#   Partitions: passphrase      553,447  -> 0.4320 0.5588
+#   Partitions: confirm         778,447  -> 0.6078 0.5588
+#   Users: full name            427,190  -> 0.3336 0.2375
+#   Users: password             427,370  -> 0.3336 0.4625
+#   Users: repeat password      633,370  -> 0.4945 0.4625
+#
+# The Users page also defaults helpfully: "Use the same password for the
+# administrator account" is pre-checked and auto-login is not, so only the
+# name and the two password fields need filling. The login name and computer
+# name derive from the full name.
 #
 # The Partitions page needs less driving than expected: "Erase disk" and
 # "Encrypt system" are BOTH selected by default, so the only thing blocking
@@ -201,20 +235,25 @@ install_steps() {
     if [ -n "${STEPS_FILE:-}" ]; then cat "$STEPS_FILE"; return; fi
     cat <<'STEPS'
 wait 10
-click 0.8625 0.7963
-wait 8
-click 0.8625 0.7963
-wait 8
-click 0.8625 0.7963
-wait 10
+activate
+advance 6
 click 0.4320 0.5588
 type LUKS_PASS
 wait 2
 click 0.6078 0.5588
 type LUKS_PASS
 wait 3
-click 0.8625 0.7963
-wait 10
+advance 3
+click 0.3336 0.2375
+type nubifer
+wait 2
+click 0.3336 0.4625
+type LUKS_PASS
+wait 1
+click 0.4945 0.4625
+type LUKS_PASS
+wait 3
+advance 3
 STEPS
 }
 
@@ -255,6 +294,10 @@ while read -r verb arg; do
     case "$verb" in
         wait)  sleep "$arg" ;;
         click) qmp click $arg || echo "  note: step $n (click $arg) did not send" ;;
+        # One click on a neutral part of the page, purely to activate the
+        # window. Without it the first meaningful click is swallowed.
+        activate) qmp click 0.352 0.375 || echo "  note: step $n could not activate" ;;
+        advance)  advance_until_stuck "${arg:-8}" ;;
         move)  qmp move $arg || echo "  note: step $n (move $arg) did not send" ;;
         key)   qmp key ${arg//,/ } || echo "  note: step $n ($verb $arg) did not send" ;;
         type)  [ "$arg" = "LUKS_PASS" ] && arg="$LUKS_PASS"
