@@ -99,12 +99,18 @@ for pair in \
 done
 [ -n "$OVMF_CODE" ] || { echo "ERROR: OVMF not found — install the 'ovmf' package."; exit 2; }
 
+# The host must not give up before the GUEST does. nubifer-boot-test.sh
+# watches the installer for 2700s and then reports install-outcome-unknown;
+# a host ceiling below that throws away the guest's own verdict and
+# substitutes a less informative one. A measured KVM install of this ISO runs
+# close to 30 minutes — unpackfs, then ~35 packages over the network — so
+# 1800s was not far from cutting off healthy runs either.
 if [ -r /dev/kvm ]; then
     ACCEL=(-enable-kvm -cpu host)
-    INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-1800}"
+    INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-2900}"
 else
     ACCEL=()
-    INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-3600}"
+    INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-4200}"
     echo "WARNING: no /dev/kvm — TCG emulation, timeout ${INSTALL_TIMEOUT}s"
 fi
 

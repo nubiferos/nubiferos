@@ -213,7 +213,12 @@ jobs:
     # the gate that 0.1.7 needed.
     - name: Full install test (opt-in)
       if: inputs.install_test
-      timeout-minutes: 55
+      # Must exceed the harness's own ceilings, or CI kills the step before the
+      # harness can reach a verdict and the result reads as infrastructure
+      # noise rather than the ISO's answer. Worst case: up to 15 min waiting
+      # for the installer, ~3 min of choreography, up to 48 min of install,
+      # then the disk check and a boot of the installed system.
+      timeout-minutes: 90
       run: |
         ISO_FILE="${{ steps.find_iso.outputs.iso_file }}"
         bash testing/test-iso-install.sh "output/${ISO_FILE}" install-test-artifacts
