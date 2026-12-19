@@ -96,6 +96,14 @@ jobs:
     - name: Install shellcheck
       run: sudo apt-get install -y shellcheck
       
+    # Base currency. Deliberately in Security Scan rather than on a cron of its
+    # own: this workflow runs on push AND schedule, so ordinary work keeps the
+    # check alive. A cron-only check is one GitHub inactivity-disable away from
+    # never running — which is how nubiferos/website sat three months disabled
+    # while releases dispatched to it and rebuilt nothing.
+    - name: Debian base still current, and pins still match it
+      run: bash testing/check-base-currency.sh
+
     - name: Run shellcheck on scripts
       run: |
         # This counted WARNINGS inside a `find | while read` subshell, so every
