@@ -964,7 +964,12 @@ EOF
     
     # Flag file so test harnesses can detect boot-test marker support
     # without unpacking the squashfs (see testing/test-iso-boot.sh)
-    echo "markers=v1" > "${ISO_DIR}/BOOT-TEST.txt"
+    # v2 adds install-outcome markers (install-started / install-finished /
+    # install-failed / install-outcome-unknown). testing/test-iso-install.sh
+    # REQUIRES v2: on a v1 ISO the install cannot be observed at all, and it
+    # must refuse rather than drive the installer and then time out waiting for
+    # a marker that will never arrive.
+    echo "markers=v2" > "${ISO_DIR}/BOOT-TEST.txt"
 
     log "INFO" "ISO Version: ${VERSION} (${GIT_COMMIT})"
     

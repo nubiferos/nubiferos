@@ -56,13 +56,35 @@ done
 # This test only means something on an ISO that reports install outcome. On an
 # older ISO stage 1 could never pass, and a harness that cannot observe the
 # install must say so rather than fall back to a weaker check and call it green.
+# BOOT-TEST.txt declares which markers the ISO emits. v1 reports only that
+# Calamares started; v2 adds the install outcome. Checking merely that the file
+# EXISTS is not enough — every ISO since July 2026 has one, so a v1 ISO would
+# sail past the guard, get driven through a full install, and then fail stage 1
+# on a marker it was never going to send. That reads as "the ISO is broken"
+# when the truth is "this harness cannot see inside this ISO".
 if command -v xorriso > /dev/null; then
-    xorriso -indev "$ISO_PATH" -find / -name 'BOOT*TEST*' 2>/dev/null \
-        | grep -qi 'BOOT.TEST' || {
-        echo "ERROR: this ISO carries no boot-test marker service, so the"
-        echo "       install cannot be observed. Not a pass and not a fail —"
-        echo "       build an ISO from trunk and re-run."
-        exit 2; }
+    # xorriso -extract RESTORES to a path; it does not stream, and aiming it at
+    # /dev/stdout silently yields nothing. That bug made this guard read every
+    # ISO as having no capability at all — including the v2 ISOs it is supposed
+    # to admit — while still exiting 2, so it looked correct on the v1 ISO it
+    # was first tried against. Extract to a real file and read that.
+    _cap_file="$(mktemp)"
+    xorriso -osirrox on -indev "$ISO_PATH" \
+        -extract /BOOT-TEST.txt "$_cap_file" > /dev/null 2>&1 || true
+    MARKER_CAP="$(grep -oE 'markers=v[0-9]+' "$_cap_file" 2>/dev/null | head -1)"
+    rm -f "$_cap_file"
+    case "$MARKER_CAP" in
+        markers=v1|"")
+            echo "ERROR: this ISO reports '${MARKER_CAP:-no marker capability}'."
+            echo "       test-iso-install.sh needs markers=v2, which adds the"
+            echo "       install-outcome markers. Without them the install cannot"
+            echo "       be observed, and a harness that cannot observe the"
+            echo "       install must not report one. Build from trunk and re-run."
+            echo "       (test-iso-boot.sh still works on this ISO.)"
+            exit 2 ;;
+        *)
+            echo "marker capability: $MARKER_CAP" ;;
+    esac
 fi
 
 OVMF_CODE=""; OVMF_VARS_SRC=""
