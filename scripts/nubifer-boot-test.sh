@@ -53,7 +53,27 @@ for _ in $(seq 1 240); do
         # These markers let testing/test-iso-install.sh wait on evidence
         # instead of a stopwatch. A timeout reports install-outcome-unknown,
         # never silence — silence is indistinguishable from success.
-        CALA_LOG="/home/installer/.cache/calamares/session.log"
+        # WHERE CALAMARES ACTUALLY LOGS. .xinitrc runs `sudo calamares -d`, so
+        # Calamares runs as ROOT and its session log lands under /root, not
+        # under the installer user. Grepping the installer's path found an
+        # empty nothing every time, which looks identical to "no install
+        # events yet" — so the install markers never fired and the harness
+        # waited out its timeout on a healthy install.
+        #
+        # The giveaway was already in this script's own diagnostics dump:
+        # "--- calamares session log (tail) ---" with no lines under it.
+        #
+        # Resolved on every poll, not once: the file does not exist until
+        # Calamares creates it.
+        cala_log() {
+            local f
+            for f in /root/.cache/calamares/session.log \
+                     /home/installer/.cache/calamares/session.log \
+                     /tmp/kiosk-session.log; do
+                [ -s "$f" ] && { echo "$f"; return 0; }
+            done
+            return 1
+        }
         started_emitted=""
         outcome=""
 
@@ -63,8 +83,14 @@ for _ in $(seq 1 240); do
                 cat /tmp/kiosk-session.log 2>/dev/null
                 echo "--- startx log (tail) ---"
                 tail -30 /tmp/startx.log 2>/dev/null
-                echo "--- calamares session log (tail) ---"
-                tail -60 "$CALA_LOG" 2>/dev/null
+                _cl="$(cala_log)" || _cl=""
+                if [ -n "$_cl" ]; then
+                    echo "--- calamares session log: $_cl (tail) ---"
+                    tail -60 "$_cl" 2>/dev/null
+                else
+                    echo "--- NO calamares session log found in any known location ---"
+                    echo "    looked in /root/.cache, /home/installer/.cache, /tmp/kiosk-session.log"
+                fi
                 echo "--- Xorg log errors ---"
                 grep -i "(EE)\|fatal" /home/installer/.local/share/xorg/Xorg.0.log /var/log/Xorg.0.log 2>/dev/null | tail -15
                 echo "--- end diagnostics ---"
@@ -74,17 +100,18 @@ for _ in $(seq 1 240); do
         # 2700s ceiling: an unaccelerated TCG install in CI is far slower than
         # the ~8 min it takes with KVM.
         for _ in $(seq 1 1350); do
+            CL="$(cala_log)" || CL=/dev/null
             if [ -z "$started_emitted" ] \
-               && grep -qE 'Starting job|Running jobs|Installation starting' "$CALA_LOG" 2>/dev/null; then
+               && grep -qE 'Starting job|Running jobs|Installation starting' "$CL" 2>/dev/null; then
                 emit "install-started"
                 started_emitted=1
             fi
 
             # Failure first: a run that both errors and reaches a "finished"
             # page must report the error, not the page.
-            if grep -qiE 'Installation failed|Job .* failed|JobQueue failed|installation-failed' "$CALA_LOG" 2>/dev/null; then
+            if grep -qiE 'Installation failed|Job .* failed|JobQueue failed|installation-failed' "$CL" 2>/dev/null; then
                 outcome="failed"
-            elif grep -qiE 'All jobs complete|Installation completed successfully|Jobs finished' "$CALA_LOG" 2>/dev/null; then
+            elif grep -qiE 'All jobs complete|Installation completed successfully|Jobs finished' "$CL" 2>/dev/null; then
                 outcome="finished"
             fi
 
@@ -94,7 +121,7 @@ for _ in $(seq 1 240); do
                 # against Calamares 3.3 without a log in hand, so a run that
                 # matches nothing still has to teach us the real phrasing.
                 grep -iE 'Installation failed|Job .* failed|All jobs complete|Installation completed successfully|Jobs finished' \
-                    "$CALA_LOG" 2>/dev/null | tail -5 > "$SERIAL" 2>/dev/null || true
+                    "$CL" 2>/dev/null | tail -5 > "$SERIAL" 2>/dev/null || true
                 [ "$outcome" = "failed" ] && dump_diagnostics
                 exit 0
             fi
