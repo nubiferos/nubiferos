@@ -111,7 +111,13 @@ fi
 mkdir -p "$ART_DIR"
 SERIAL_LOG="$ART_DIR/serial.log"
 BOOT2_SERIAL="$ART_DIR/serial-installed.log"
-QMP_SOCK="$ART_DIR/qmp.sock"
+# The QMP socket does NOT live in the artifacts dir. A UNIX socket path is
+# capped at ~108 bytes, and an artifacts dir nested a few levels deep blows
+# past it — QEMU then refuses to start at all. Seen for real: a run under a
+# session scratchpad died with "UNIX socket path is too long" before the VM
+# existed. Keep the socket short and the artifacts wherever the caller wants.
+SOCK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nbqmp-XXXXXX")"
+QMP_SOCK="$SOCK_DIR/q.sock"
 TARGET_DISK="$ART_DIR/installed.qcow2"
 OVMF_VARS="$ART_DIR/OVMF_VARS.fd"
 : > "$SERIAL_LOG"
@@ -122,7 +128,11 @@ echo "UEFI firmware: $OVMF_CODE"
 echo "target disk:   $TARGET_DISK ($DISK_SIZE)"
 
 QEMU_PID=""
-cleanup() { [ -n "$QEMU_PID" ] && kill "$QEMU_PID" 2>/dev/null; wait 2>/dev/null; }
+cleanup() {
+    [ -n "$QEMU_PID" ] && kill "$QEMU_PID" 2>/dev/null
+    wait 2>/dev/null
+    [ -n "${SOCK_DIR:-}" ] && rm -rf "$SOCK_DIR"
+}
 trap cleanup EXIT
 
 qmp() { python3 "$QMP_PY" "$QMP_SOCK" "$@"; }
@@ -195,11 +205,22 @@ click_primary_button() {
     qmp click $coords > /dev/null 2>&1
 }
 
+# Park the pointer out of the way before any frame we intend to COMPARE.
+# The mouse cursor is drawn into the screendump, so a frame taken with the
+# pointer resting on a button differs from one taken a few pixels higher even
+# though the page is identical. That is not hypothetical: the locator aims at
+# the hover-highlighted button (y~627) or the plain one (y~637) depending on
+# where the pointer already was, and the resulting hashes ALTERNATED between
+# two values forever — a static page reported as "still changing".
+CORNER_X=0.02
+CORNER_Y=0.02
 advance_until_stuck() {
     local max="${1:-8}" prev="" h i
     for i in $(seq 1 "$max"); do
         click_primary_button || return 1
         sleep 7
+        qmp move "$CORNER_X" "$CORNER_Y" > /dev/null 2>&1 || true
+        sleep 1
         qmp shot "$ART_DIR/adv-$$-$i.ppm" > /dev/null 2>&1 || true
         h="$(md5sum "$ART_DIR/adv-$$-$i.ppm" 2>/dev/null | cut -c1-8)"
         if [ -n "$h" ] && [ "$h" = "$prev" ]; then
