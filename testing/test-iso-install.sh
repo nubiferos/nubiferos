@@ -501,9 +501,15 @@ QEMU_PID=$!
 # prompts themselves are the evidence: a prompt means the firmware handed off,
 # GRUB ran, and GRUB could read the LUKS header.
 #
-# Counting them also distinguishes the designed two unlocks — GRUB for /boot,
-# initramfs for root, because /boot lives inside the LUKS root — from a third
-# one, which means something unlocks separately.
+# What this can and cannot see: GRUB writes to the serial console, the KERNEL
+# does not. Once GRUB hands off, the initramfs prompts appear on the VGA
+# console only. So this counts GRUB'"'"'s prompt and no others — it is a floor,
+# not a census, and must not be read as "how many times a user must type the
+# passphrase". Measured: a disk that prompts three times reports 1 here.
+#
+# Counting unlocks properly needs the screen, and reading text off a screen
+# needs OCR this harness does not have. The passphrase is typed blind at every
+# phase so the boot proceeds regardless.
 PROMPTS=0
 for phase in 1 2 3 4 5 6; do
     sleep 30
@@ -524,9 +530,8 @@ shot "boot-final"
 if [ "$PROMPTS" -ge 1 ]; then
     echo "✓ stage 3: firmware handed off, GRUB read the LUKS header and asked"
     echo "    to unlock ($PROMPTS prompt(s))"
-    if [ "$PROMPTS" -gt 2 ]; then
-        echo "::warning title=More unlocks than the design calls for::Saw $PROMPTS passphrase prompts. Two are by design (GRUB for /boot, initramfs for root); more means a volume unlocks separately. See .orchestrator/tasks/install-02-swap-third-passphrase.md"
-    fi
+    echo "    (serial sees GRUB only; initramfs prompts go to the VGA"
+    echo "     console, so this is not a count of user keystrokes)"
 else
     echo "FAIL[stage 3]: the installed disk never asked for a passphrase."
     echo "       No prompt on the serial console means the firmware did not"
@@ -543,5 +548,5 @@ echo ""
 echo "PASS: installed and booted."
 echo "  stage 1 install  — installer reported install-finished"
 echo "  stage 2 disk     — verify-installed-disk.py passed"
-echo "  stage 3 boot     — firmware reached GRUB; $PROMPTS unlock prompt(s)"
+echo "  stage 3 boot     — firmware reached GRUB and it read the LUKS header"
 exit 0
