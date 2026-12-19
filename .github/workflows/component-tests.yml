@@ -20,7 +20,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.11"   # matches Debian bookworm target
+          python-version: "3.11"   # enforced against the base by testing/check-base-currency.sh
 
       - name: Byte-compile all Python components
         run: |
@@ -132,23 +132,35 @@ jobs:
       # Calamares STARTS, and verify-iso-contents proves the shipped FILES match
       # source. A list that cannot resolve is invisible to both.
       #
-      # Resolving it takes seconds and needs no VM. It must run against Debian
-      # bookworm, not the runner: linux-headers-amd64 exists in Debian and not
-      # in Ubuntu, so resolving on the host invents failures and could hide real
+      # Resolving it takes seconds and needs no VM. It must run against Debian,
+      # not the runner: linux-headers-amd64 exists in Debian and not in Ubuntu,
+      # so resolving on the host invents failures and could hide real
       # Debian-only conflicts.
-      - name: Calamares package lists resolve on Debian bookworm
+      #
+      # The codename comes from build/config.sh, never a literal. A gate that
+      # names its own distro keeps passing against the distro we USED to build
+      # on after a base migration — validating the wrong thing while reporting
+      # green is the same failure shape as the conflict it exists to catch.
+      - name: Calamares package lists resolve on the base we build on
         run: |
+          BASE=$(grep -oP '^BASE_CODENAME="\K[^"]+' build/config.sh)
+          if [ -z "$BASE" ]; then
+            echo '::error title=Cannot determine the build base::build/config.sh has no BASE_CODENAME, so there is no distro to resolve against. Not treating that as a pass.'
+            exit 1
+          fi
+          echo "resolving against the declared base: debian:${BASE}"
+
           LIST=$(python3 -c "
           import yaml
           d = yaml.safe_load(open('installer/calamares/modules/packages.conf'))
           print(' '.join(d['operations'][0]['install']))")
           echo "declared packages: $(echo $LIST | wc -w)"
 
-          docker run --rm debian:bookworm bash -c "
+          docker run --rm "debian:${BASE}" bash -c "
             set -e
             apt-get update -qq > /dev/null
             if ! apt-get install -s -qq $LIST > /tmp/sim.log 2>&1; then
-              echo '::error title=Calamares package list cannot be installed::apt cannot satisfy installer/calamares/modules/packages.conf on Debian bookworm. Every install would fail at the packages module.'
+              echo '::error title=Calamares package list cannot be installed::apt cannot satisfy installer/calamares/modules/packages.conf on Debian ${BASE}. Every install would fail at the packages module.'
               grep -iE 'Conflicts|^E:' /tmp/sim.log | head -10
               exit 1
             fi
@@ -189,7 +201,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.11"   # matches Debian bookworm target
+          python-version: "3.11"   # enforced against the base by testing/check-base-currency.sh
 
       # This suite needs typer/rich/pyyaml/hypothesis, so it cannot join the
       # stdlib-only job above. It was skipped by name there and could not run
