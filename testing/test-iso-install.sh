@@ -374,11 +374,24 @@ while read -r verb arg; do
 done < <(install_steps)
 echo "choreography done ($n steps); waiting on the install itself"
 
-got=$(wait_for_marker "$INSTALL_TIMEOUT" install-finished install-failed install-outcome-unknown) || true
+# "calamares-exited-early" belongs in this list. The ISO emits it the moment
+# Calamares dies before any job ran, and without it the harness waits out the
+# full timeout and then reports "no outcome" — when the guest had said exactly
+# what happened, 22 minutes earlier. Measured: a run where Calamares
+# segfaulted on the Partitions page at minute 8.
+got=$(wait_for_marker "$INSTALL_TIMEOUT" install-finished install-failed \
+                      install-outcome-unknown "WARN calamares-exited-early") || true
 shot "final-installer"
 case "$got" in
     install-finished)
         echo "✓ stage 1: the installer reported a completed install" ;;
+    "WARN calamares-exited-early")
+        echo "FAIL[stage 1]: Calamares EXITED before the install started."
+        echo "       Not a choreography problem — the installer died. The guest"
+        echo "       dumps its own diagnostics to serial; the exit reason is in"
+        echo "       the tail below (look for 'Segmentation fault' or an Xorg EE)."
+        echo "--- serial (tail) ---"; tail -60 "$SERIAL_LOG"
+        exit 1 ;;
     install-failed)
         echo "FAIL[stage 1]: the installer reported a FAILED install"
         echo "--- serial (tail) ---"; tail -60 "$SERIAL_LOG"
