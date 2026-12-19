@@ -70,6 +70,11 @@ MAX_BTN_W = 300
 # x < 318 of 1280 on the observed layout; 0.26 leaves a little margin.
 SIDEBAR_FRAC = 0.26
 
+# Primary buttons sit in the bottom-right. Measured centres: Next 0.8625,
+# Install 0.8598, Done 0.8707. 0.5 leaves wide margin while excluding the
+# progress bar's fill, which starts at x=0.26 and grows rightward.
+PRIMARY_MIN_X = 0.5
+
 
 def is_button_blue(r, g, b):
     """Calamares' primary button fill: a saturated mid blue (~#2a7fd4).
@@ -148,7 +153,17 @@ def find(path, debug=False, dialog=False):
             return None
         pick = min(band, key=lambda r: r[1])            # LEFTMOST = accept
     else:
-        band = [r for r in runs if bottom - r[0] < 45]  # one button row
+        # Calamares' primary button (Next / Install / Done) is always in the
+        # bottom-RIGHT. Requiring that is not cosmetic: the install progress
+        # bar at low fill is a narrow blue run that passes the width test and
+        # does not trigger the over-wide bar rule, so it was reported as a
+        # button at x=0.29 one minute into an install — and a harness using
+        # "a button reappeared" as its completion signal powered the VM off at
+        # 1.3GB.
+        band = [r for r in runs
+                if bottom - r[0] < 45 and (r[1] + r[2]) / 2 > w * PRIMARY_MIN_X]
+        if not band:
+            return None
         pick = max(band, key=lambda r: r[2])            # rightmost = primary
         rowy = bottom
     if debug:
