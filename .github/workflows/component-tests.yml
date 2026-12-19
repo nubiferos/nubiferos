@@ -124,6 +124,37 @@ jobs:
           fi
           echo "✓ no config-clobbering scaffolding invoked from CI"
 
+      # The install that 0.1.7 shipped could never succeed: packages.conf asked
+      # apt for grub-pc AND grub-efi-amd64, which declare Conflicts on each
+      # other, so every install died at the packages module with "Package
+      # Manager error" — deterministically, for everyone. Two checks passed it
+      # anyway, because neither can see a package list: the boot test proves
+      # Calamares STARTS, and verify-iso-contents proves the shipped FILES match
+      # source. A list that cannot resolve is invisible to both.
+      #
+      # Resolving it takes seconds and needs no VM. It must run against Debian
+      # bookworm, not the runner: linux-headers-amd64 exists in Debian and not
+      # in Ubuntu, so resolving on the host invents failures and could hide real
+      # Debian-only conflicts.
+      - name: Calamares package lists resolve on Debian bookworm
+        run: |
+          LIST=$(python3 -c "
+          import yaml
+          d = yaml.safe_load(open('installer/calamares/modules/packages.conf'))
+          print(' '.join(d['operations'][0]['install']))")
+          echo "declared packages: $(echo $LIST | wc -w)"
+
+          docker run --rm debian:bookworm bash -c "
+            set -e
+            apt-get update -qq > /dev/null
+            if ! apt-get install -s -qq $LIST > /tmp/sim.log 2>&1; then
+              echo '::error title=Calamares package list cannot be installed::apt cannot satisfy installer/calamares/modules/packages.conf on Debian bookworm. Every install would fail at the packages module.'
+              grep -iE 'Conflicts|^E:' /tmp/sim.log | head -10
+              exit 1
+            fi
+            echo 'package list resolves cleanly'
+          "
+
       # The installed-disk verifier checks its own verdicts against synthetic
       # disks of known outcome, including the exact July 2026 failure shape
       # (a LUKS volume wearing the ESP type GUID). A verifier nobody verifies
