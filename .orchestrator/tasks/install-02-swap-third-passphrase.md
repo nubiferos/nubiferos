@@ -54,6 +54,42 @@ standard Calamares order is:
 Adding initramfs regeneration to an install path that currently works is the
 risky part of this task, not the keyfile.
 
+## ATTEMPT 1 (2026-12-19) — FAILED, and reverted
+
+Added `luksbootkeyfile`, `initramfscfg` and `initramfs` to the exec sequence
+after `packages@nubiferos`. Built, installed and booted the result.
+
+What worked: the install completed, the disk verified BOOTABLE / ENCRYPTED with
+both EFI binaries, and the system booted to a GNOME desktop. The three modules
+broke nothing.
+
+What did not: swap still asks. Counted on a real boot of the installed disk,
+one prompt at a time:
+
+    Please unlock disk luks-a1e0fb68-...:*************
+    cryptsetup: luks-a1e0fb68-...: set up successfully      <- root, by design
+    Please unlock disk luks-f786c678-...:The /dev/vda3 ...  <- swap, STILL asking
+
+Reverted in 368252c rather than left in place. It changed the install path and
+did not do the thing it was added for.
+
+## The most likely reason — test this first next time
+
+**`fstab` runs at sequence position 9; `luksbootkeyfile` ran at ~23.**
+
+The `fstab` module is what writes `/etc/crypttab`. By the time
+`luksbootkeyfile` created `/crypto_keyfile.bin`, crypttab had already been
+written with no keyfile reference, so nothing ever used the keyfile. The
+initramfs then had no reason to carry it, and swap kept prompting.
+
+Next attempt should order `luksbootkeyfile` BEFORE `fstab`, not after
+`packages`. Confirm by reading `/etc/crypttab` on an installed disk: the swap
+line should name a keyfile, not `none`.
+
+Note the ordering tension to resolve: `luksbootkeyfile` needs the passphrase,
+which comes from the `users`/`partition` modules, and `fstab` currently runs
+before `users`. Check what Calamares actually requires rather than assuming.
+
 ## Done when
 
 An installed disk asks for the passphrase exactly twice — GRUB, then root —
