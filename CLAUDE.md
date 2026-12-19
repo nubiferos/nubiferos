@@ -231,7 +231,15 @@ proved Calamares *starts*, never that an install *completes*.
 - **Options removed:** `--live`, `--mode` flags from build scripts
 
 ### LUKS1 Encryption
-- Using LUKS1 (not LUKS2) for full GRUB compatibility and single password prompt
+- Using LUKS1 (not LUKS2) for full GRUB compatibility
+- **/boot is encrypted too**, deliberately: it stops anyone booting a live CD
+  to read the disk or quietly reinstall. The cost is TWO unlocks per boot —
+  GRUB unlocks /boot to read the kernel, then initramfs unlocks root. That is
+  by design, not a bug, and collapses when NubiferOS moves to TPM + LUKS2.
+  (An earlier version of this file claimed LUKS1 gave a "single password
+  prompt". It does not, and never did on this layout.)
+- A freshly installed disk currently asks a THIRD time, for swap. That one is
+  NOT by design — see `.orchestrator/tasks/install-02-swap-third-passphrase.md`
 - LUKS2 with Argon2id is more GPU-resistant but GRUB only supports PBKDF2
 - Future: LUKS1 /boot + LUKS2 root hybrid for best of both worlds (deferred to alpha)
 
