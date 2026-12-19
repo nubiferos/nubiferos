@@ -11,10 +11,19 @@ Measured on a real 0.1.7 installer.
 The primary button is the RIGHTMOST filled blue button on the bottom-most
 button row. Find it by colour rather than position.
 
+--dialog finds the CONFIRMATION dialog's accept button instead. Calamares puts
+a modal in front of erasing a disk ("You will not be able to undo these
+changes") with Install Now on the LEFT and Go Back on the right. Two things
+make that dangerous for the default rule: the dialog's buttons sit ABOVE the
+page's own button row, so the bottom-most-row rule finds the page buttons that
+the modal has disabled; and the rightmost-button rule would pick Go Back, which
+cancels the install. In dialog mode we take the LEFTMOST button of the
+non-bottom row.
+
 Prints "<fx> <fy>" as display fractions, for qmp.py click. Exits 1 and prints
 nothing usable if no button is found: a harness must not click a guess.
 
-Usage: find_button.py SHOT.ppm [--debug]
+Usage: find_button.py SHOT.ppm [--dialog] [--debug]
 """
 import sys
 
@@ -52,7 +61,7 @@ def is_button_blue(r, g, b):
     return b > 140 and b - r > 55 and b - g > 30 and g > 60
 
 
-def find(path, debug=False):
+def find(path, debug=False, dialog=False):
     w, h, px = read_ppm(path)
     runs = []                       # (y, xstart, xend)
     for y in range(h - 1, int(h * 0.3), -1):
@@ -69,18 +78,35 @@ def find(path, debug=False):
                 start = None
         if start is not None and w - start >= 40:
             runs.append((y, start, w))
-        if runs and y < min(r[0] for r in runs) - 60:
-            break               # past the button row; stop scanning upward
+        # Stop once clearly past the page's button row — but NOT in dialog
+        # mode, where the button we want sits several hundred pixels higher.
+        # This break is why --dialog first found nothing at all.
+        if not dialog and runs and y < min(r[0] for r in runs) - 60:
+            break
     if not runs:
         return None
     bottom = max(r[0] for r in runs)
-    band = [r for r in runs if bottom - r[0] < 45]      # one button row
+    if dialog:
+        # A row clearly above the page's own button row. No such row means no
+        # dialog is up — say so rather than falling back to the page buttons,
+        # which a modal has disabled anyway.
+        above = [r for r in runs if bottom - r[0] >= 60]
+        if not above:
+            return None
+        drow = max(r[0] for r in above)
+        band = [r for r in above if drow - r[0] < 45]
+        pick = min(band, key=lambda r: r[1])            # LEFTMOST = accept
+        rowy = drow
+    else:
+        band = [r for r in runs if bottom - r[0] < 45]  # one button row
+        pick = max(band, key=lambda r: r[2])            # rightmost = primary
+        rowy = bottom
     if debug:
-        print(f"# {w}x{h}, {len(runs)} runs, row y={bottom}", file=sys.stderr)
-    rightmost = max(band, key=lambda r: r[2])
-    ys = [r[0] for r in band if r[2] == rightmost[2] or r[1] == rightmost[1]]
-    cx = (rightmost[1] + rightmost[2]) / 2
-    cy = (min(ys) + max(ys)) / 2 if len(ys) > 1 else bottom - 10
+        print(f"# {w}x{h}, {len(runs)} runs, row y={rowy}, dialog={dialog}",
+              file=sys.stderr)
+    ys = [r[0] for r in band if r[2] == pick[2] or r[1] == pick[1]]
+    cx = (pick[1] + pick[2]) / 2
+    cy = (min(ys) + max(ys)) / 2 if len(ys) > 1 else rowy - 10
     return cx / w, cy / h
 
 
@@ -89,7 +115,8 @@ def main():
         print(__doc__.strip(), file=sys.stderr)
         return 2
     try:
-        found = find(sys.argv[1], '--debug' in sys.argv)
+        found = find(sys.argv[1], '--debug' in sys.argv,
+                     dialog='--dialog' in sys.argv)
     except (OSError, ValueError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1

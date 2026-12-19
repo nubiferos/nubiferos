@@ -214,6 +214,25 @@ click_primary_button() {
 # two values forever — a static page reported as "still changing".
 CORNER_X=0.02
 CORNER_Y=0.02
+# Calamares puts a modal in front of erasing a disk: "You will not be able to
+# undo these changes", Install Now on the LEFT, Go Back on the right. Until it
+# is answered the install does not start, and the page's own button row is
+# disabled behind it — so a harness that keeps clicking Next sits there until
+# its timeout and reports an install that never began. Measured: that is
+# exactly what the first two full runs did.
+#
+# find_button.py --dialog takes the LEFTMOST button of the non-bottom row,
+# because the rightmost one is Go Back and clicking that cancels the install.
+click_dialog_button() {
+    local shot="$ART_DIR/dlg-$$.ppm" coords
+    qmp shot "$shot" > /dev/null 2>&1 || true
+    coords="$(python3 "$FIND_BTN" "$shot" --dialog 2>/dev/null)"
+    [ -n "$coords" ] || return 1
+    # shellcheck disable=SC2086
+    qmp click $coords > /dev/null 2>&1
+    echo "    answered a confirmation dialog at $coords"
+}
+
 advance_until_stuck() {
     local max="${1:-8}" prev="" h i
     for i in $(seq 1 "$max"); do
@@ -293,6 +312,10 @@ click 0.4945 0.4625
 type LUKS_PASS
 wait 3
 advance 3
+wait 4
+confirm
+wait 6
+confirm
 STEPS
 }
 
@@ -338,6 +361,9 @@ while read -r verb arg; do
         activate) qmp click 0.352 0.375 || echo "  note: step $n could not activate" ;;
         advance)  advance_until_stuck "${arg:-8}" ;;
         button)   click_primary_button || echo "  note: step $n found no button" ;;
+        # No dialog is a normal outcome, not a failure: it only means the
+        # advance did not open one. Say so, do not fail, do not click blind.
+        confirm)  click_dialog_button || echo "    no confirmation dialog on screen" ;;
         move)  qmp move $arg || echo "  note: step $n (move $arg) did not send" ;;
         key)   qmp key ${arg//,/ } || echo "  note: step $n ($verb $arg) did not send" ;;
         type)  [ "$arg" = "LUKS_PASS" ] && arg="$LUKS_PASS"
