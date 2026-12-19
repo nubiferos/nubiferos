@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal QMP client: screenshots, keystrokes, typing, and shutdown.
+"""Minimal QMP client: screenshots, pointer, keystrokes, typing, shutdown.
 
 Exists so testing/test-iso-install.sh can DRIVE the installer rather than only
 watch it boot. test-iso-boot.sh inlines its own screendump helper; this is the
@@ -11,8 +11,27 @@ Every subcommand exits non-zero on failure and prints why. Nothing here
 returns success for "the socket did not answer" — a harness that cannot reach
 the VM must not report a passing install.
 
+THE FIRST INPUT MUST BE A CLICK. The live session runs `exec sudo calamares -d`
+from .xinitrc with NO window manager, so nothing ever activates the installer
+window. Until it is clicked, keyboard events go nowhere: measured on the 0.1.7
+ISO, six alt-n presses and four tabs produced byte-identical frames, and moving
+the pointer over the window did NOT change that. One click on Next advanced the
+page — and after that click, alt-n advanced the next page too. So a pointer
+MOVE does not grant focus; a CLICK does, and from then on both clicks and keys
+work.
+
+This needs `-usb -device usb-tablet` on the VM, for an absolute pointer. QEMU's
+default mouse is relative, so a harness can neither know nor set where the
+guest pointer is.
+
+Coordinates are FRACTIONS of the display (0.0-1.0), not pixels. QEMU's absolute
+axis spans the whole display whatever its resolution, so fractions need no
+knowledge of the guest's mode and do not silently mis-aim if it changes.
+
 Usage:
   qmp.py SOCK shot OUT.ppm
+  qmp.py SOCK move 0.86 0.80
+  qmp.py SOCK click 0.86 0.80
   qmp.py SOCK key alt-n [ctrl-alt-f2 ...]
   qmp.py SOCK type 'text to type'
   qmp.py SOCK powerdown
@@ -82,6 +101,23 @@ class Qmp:
         keys = [{"type": "qcode", "data": k} for k in combo.split('-')]
         self.command('send-key', keys=keys)
 
+    def move_to(self, fx, fy):
+        """Move the absolute pointer to a fraction of the display."""
+        if not (0.0 <= fx <= 1.0 and 0.0 <= fy <= 1.0):
+            raise RuntimeError(f"coordinates must be fractions 0.0-1.0, got {fx},{fy}")
+        self.command('input-send-event', events=[
+            {"type": "abs", "data": {"axis": "x", "value": round(fx * 32767)}},
+            {"type": "abs", "data": {"axis": "y", "value": round(fy * 32767)}}])
+
+    def click_at(self, fx, fy):
+        self.move_to(fx, fy)
+        time.sleep(0.3)         # let the guest process the motion first
+        self.command('input-send-event',
+                     events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+        time.sleep(0.1)
+        self.command('input-send-event',
+                     events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+
     def type_text(self, text):
         for ch in text:
             codes = qcodes_for_char(ch)
@@ -107,6 +143,10 @@ def main():
         if cmd == 'shot':
             q.command('screendump', filename=rest[0])
             time.sleep(1)           # screendump returns before the file lands
+        elif cmd == 'move':
+            q.move_to(float(rest[0]), float(rest[1]))
+        elif cmd == 'click':
+            q.click_at(float(rest[0]), float(rest[1]))
         elif cmd == 'key':
             for combo in rest:
                 q.send_combo(combo)
@@ -118,7 +158,7 @@ def main():
         else:
             print(f"ERROR: unknown subcommand {cmd!r}", file=sys.stderr)
             return 2
-    except (RuntimeError, IndexError) as e:
+    except (RuntimeError, IndexError, ValueError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
     return 0

@@ -170,30 +170,51 @@ wait_for_marker() {
 }
 
 # ---- the choreography ------------------------------------------------------
-# One step per line: `wait N`, `key <combo>[,<combo>...]`, `type <text>`.
-# Calamares' Next button carries an &Next accelerator, so alt-n advances a page
-# in every stock translation. Override wholesale with STEPS_FILE.
+# One step per line: `wait N`, `click FX FY`, `move FX FY`,
+# `key <combo>[,<combo>...]`, `type <text>`. Coordinates are FRACTIONS of the
+# display, so they survive a resolution change.
+#
+# THE FIRST STEP MUST BE A CLICK. The first version of this drove the installer
+# with alt-n, on the strength of the &Next accelerator that the button visibly
+# advertises with an underlined N. It does nothing: six alt-n presses and four
+# tabs produced byte-identical frames on a real 0.1.7 ISO. Moving the pointer
+# over the window did not help either. One click advanced the page — and alt-n
+# worked on the page after that. The live session has no window manager, so
+# nothing activates the installer window until something clicks it; a pointer
+# move is not enough.
+#
+# So: click first, and click a text field before typing into it. Keys are
+# usable after that, but this choreography sticks to clicks for navigation
+# because a click is what it had to do anyway.
+#
+# Coordinates measured from a real 0.1.7 installer at 1280x800:
+#   Next button          1104,637  -> 0.8625 0.7963
+#   Passphrase field      553,447  -> 0.4320 0.5588
+#   Confirm passphrase    778,447  -> 0.6078 0.5588
+#
+# The Partitions page needs less driving than expected: "Erase disk" and
+# "Encrypt system" are BOTH selected by default, so the only thing blocking
+# Next is the two empty passphrase fields. Verified by clicking Next four
+# times — the first three advanced Welcome -> Location -> Keyboard ->
+# Partitions, and the fourth did nothing because the passphrase was empty.
 install_steps() {
     if [ -n "${STEPS_FILE:-}" ]; then cat "$STEPS_FILE"; return; fi
     cat <<'STEPS'
 wait 10
-key alt-n
-wait 6
-key alt-n
-wait 6
-key alt-n
+click 0.8625 0.7963
 wait 8
-key tab,spc
-wait 2
-type LUKS_PASS
-key tab
-type LUKS_PASS
-wait 2
-key alt-n
+click 0.8625 0.7963
+wait 8
+click 0.8625 0.7963
 wait 10
-key alt-n
+click 0.4320 0.5588
+type LUKS_PASS
+wait 2
+click 0.6078 0.5588
+type LUKS_PASS
+wait 3
+click 0.8625 0.7963
 wait 10
-key alt-n
 STEPS
 }
 
@@ -206,6 +227,7 @@ qemu-system-x86_64 \
     -drive if=pflash,format=raw,unit=1,file="$OVMF_VARS" \
     -cdrom "$ISO_PATH" -boot d \
     -drive file="$TARGET_DISK",format=qcow2,if=virtio \
+    -usb -device usb-tablet \
     -display none -vga std \
     -serial "file:$SERIAL_LOG" \
     -qmp "unix:$QMP_SOCK,server,nowait" \
@@ -227,13 +249,17 @@ n=0
 while read -r verb arg; do
     [ -n "$verb" ] || continue
     n=$((n + 1))
+    # $arg is intentionally unquoted below: `click 0.86 0.80` and
+    # `key a b` pass several words as separate arguments.
+    # shellcheck disable=SC2086
     case "$verb" in
-        wait) sleep "$arg" ;;
-        key)  # shellcheck disable=SC2086
-              qmp key ${arg//,/ } || echo "  note: step $n ($verb $arg) did not send" ;;
-        type) [ "$arg" = "LUKS_PASS" ] && arg="$LUKS_PASS"
-              qmp type "$arg" || echo "  note: step $n could not type" ;;
-        *)    echo "  note: step $n has unknown verb '$verb' — skipped" ;;
+        wait)  sleep "$arg" ;;
+        click) qmp click $arg || echo "  note: step $n (click $arg) did not send" ;;
+        move)  qmp move $arg || echo "  note: step $n (move $arg) did not send" ;;
+        key)   qmp key ${arg//,/ } || echo "  note: step $n ($verb $arg) did not send" ;;
+        type)  [ "$arg" = "LUKS_PASS" ] && arg="$LUKS_PASS"
+               qmp type "$arg" || echo "  note: step $n could not type" ;;
+        *)     echo "  note: step $n has unknown verb '$verb' — skipped" ;;
     esac
     shot "$(printf 'step-%02d-%s' "$n" "$verb")"
 done < <(install_steps)
