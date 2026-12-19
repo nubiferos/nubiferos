@@ -223,6 +223,22 @@ CORNER_Y=0.02
 #
 # find_button.py --dialog takes the LEFTMOST button of the non-bottom row,
 # because the rightmost one is Go Back and clicking that cancels the install.
+# Is the installer's GUI actually on screen? The locator finding a primary
+# button is a good proxy: Calamares always has one, and nothing else in this
+# session draws that button blue.
+#
+# This gates TYPING. When Calamares segfaulted mid-run, X died and the bare
+# login shell took its place — and the choreography carried on typing into it,
+# leaving `installer@nubiferos:~$ nubifernubiferos123nubiferos123` on the
+# console. Nothing executed, because nothing sends Return, but a harness that
+# types a passphrase at whatever happens to have focus should not be one
+# keystroke away from running it.
+gui_present() {
+    local shot="$ART_DIR/gui-$$.ppm"
+    qmp shot "$shot" > /dev/null 2>&1 || return 1
+    python3 "$FIND_BTN" "$shot" > /dev/null 2>&1
+}
+
 click_dialog_button() {
     local shot="$ART_DIR/dlg-$$.ppm" coords
     qmp shot "$shot" > /dev/null 2>&1 || true
@@ -366,8 +382,15 @@ while read -r verb arg; do
         confirm)  click_dialog_button || echo "    no confirmation dialog on screen" ;;
         move)  qmp move $arg || echo "  note: step $n (move $arg) did not send" ;;
         key)   qmp key ${arg//,/ } || echo "  note: step $n ($verb $arg) did not send" ;;
-        type)  [ "$arg" = "LUKS_PASS" ] && arg="$LUKS_PASS"
-               qmp type "$arg" || echo "  note: step $n could not type" ;;
+        type)  if ! gui_present; then
+                   echo "  REFUSING to type at step $n: the installer GUI is not"
+                   echo "    on screen. Something else has the keyboard — typing"
+                   echo "    a passphrase into it is not safe. (Calamares may have"
+                   echo "    died; check the serial log.)"
+               else
+                   [ "$arg" = "LUKS_PASS" ] && arg="$LUKS_PASS"
+                   qmp type "$arg" || echo "  note: step $n could not type"
+               fi ;;
         *)     echo "  note: step $n has unknown verb '$verb' — skipped" ;;
     esac
     shot "$(printf 'step-%02d-%s' "$n" "$verb")"
