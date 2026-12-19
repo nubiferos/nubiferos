@@ -49,6 +49,7 @@ QMP_PY="$HERE/lib/qmp.py"
 
 [ -f "$ISO_PATH" ] || { echo "ERROR: ISO not found: $ISO_PATH"; exit 2; }
 [ -f "$QMP_PY" ]   || { echo "ERROR: missing $QMP_PY"; exit 2; }
+[ -f "$HERE/lib/find_button.py" ] || { echo "ERROR: missing $HERE/lib/find_button.py"; exit 2; }
 for bin in qemu-system-x86_64 qemu-img python3; do
     command -v "$bin" > /dev/null || { echo "ERROR: $bin not installed"; exit 2; }
 done
@@ -175,12 +176,29 @@ wait_for_marker() {
 # page short — measured, by a run that typed a passphrase into the keyboard
 # page and never noticed. Advancing until the frame is stable is
 # self-correcting and survives a page being added or removed.
-NEXT_X=0.8625
-NEXT_Y=0.7963
+# The primary button is LOCATED, never assumed. The Calamares window resizes
+# per page: Next sits at y=637 on Partitions and Install at y=769 on Summary,
+# because Summary is taller. A fixed coordinate clicks Next correctly for four
+# pages and then misses Install, landing in the body text — the install never
+# starts and the harness waits out its timeout on nothing. That is exactly
+# what happened on the first full run.
+FIND_BTN="$HERE/lib/find_button.py"
+click_primary_button() {
+    local shot="$ART_DIR/btn-$$.ppm" coords
+    qmp shot "$shot" > /dev/null 2>&1 || true
+    coords="$(python3 "$FIND_BTN" "$shot" 2>/dev/null)"
+    if [ -z "$coords" ]; then
+        echo "    note: no primary button found in this frame — not clicking blind"
+        return 1
+    fi
+    # shellcheck disable=SC2086
+    qmp click $coords > /dev/null 2>&1
+}
+
 advance_until_stuck() {
     local max="${1:-8}" prev="" h i
     for i in $(seq 1 "$max"); do
-        qmp click "$NEXT_X" "$NEXT_Y" > /dev/null 2>&1 || true
+        click_primary_button || return 1
         sleep 7
         qmp shot "$ART_DIR/adv-$$-$i.ppm" > /dev/null 2>&1 || true
         h="$(md5sum "$ART_DIR/adv-$$-$i.ppm" 2>/dev/null | cut -c1-8)"
@@ -298,6 +316,7 @@ while read -r verb arg; do
         # window. Without it the first meaningful click is swallowed.
         activate) qmp click 0.352 0.375 || echo "  note: step $n could not activate" ;;
         advance)  advance_until_stuck "${arg:-8}" ;;
+        button)   click_primary_button || echo "  note: step $n found no button" ;;
         move)  qmp move $arg || echo "  note: step $n (move $arg) did not send" ;;
         key)   qmp key ${arg//,/ } || echo "  note: step $n ($verb $arg) did not send" ;;
         type)  [ "$arg" = "LUKS_PASS" ] && arg="$LUKS_PASS"
