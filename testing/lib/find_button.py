@@ -51,6 +51,17 @@ def read_ppm(path):
     return w, h, data[i + 1:]
 
 
+# A button is blue AND button-shaped. Width matters because the install
+# progress bar is a 731px-wide blue rectangle that passes any colour test —
+# and did: a dialog probe during the install "found" it at 0.5426 0.9000 and
+# clicked it. Inert there, but a locator that reports a progress bar as a
+# button will eventually click something that is not inert.
+# Measured button widths on a real installer: Next 58, Go Back 98,
+# Install Now 116, "Change..." 83.
+MIN_BTN_W = 40
+MAX_BTN_W = 300
+
+
 def is_button_blue(r, g, b):
     """Calamares' primary button fill: a saturated mid blue (~#2a7fd4).
 
@@ -73,10 +84,10 @@ def find(path, debug=False, dialog=False):
                 if start is None:
                     start = x
             else:
-                if start is not None and x - start >= 40:
+                if start is not None and MIN_BTN_W <= x - start <= MAX_BTN_W:
                     runs.append((y, start, x))
                 start = None
-        if start is not None and w - start >= 40:
+        if start is not None and MIN_BTN_W <= w - start <= MAX_BTN_W:
             runs.append((y, start, w))
         # Stop once clearly past the page's button row — but NOT in dialog
         # mode, where the button we want sits several hundred pixels higher.
@@ -87,16 +98,35 @@ def find(path, debug=False, dialog=False):
         return None
     bottom = max(r[0] for r in runs)
     if dialog:
-        # A row clearly above the page's own button row. No such row means no
-        # dialog is up — say so rather than falling back to the page buttons,
-        # which a modal has disabled anyway.
+        # A row clearly above the page's own button row, containing EXACTLY
+        # TWO button-sized runs. Colour alone is not enough to recognise a
+        # dialog: the Welcome page's three support buttons match it, and so
+        # does the blue ocean on the Location page's world map. Calamares'
+        # confirmation has precisely two buttons — Install Now and Go Back —
+        # so requiring two discriminates cheaply and without OCR.
         above = [r for r in runs if bottom - r[0] >= 60]
         if not above:
             return None
-        drow = max(r[0] for r in above)
-        band = [r for r in above if drow - r[0] < 45]
+        band, rowy = None, None
+        for cand in sorted({r[0] for r in above}, reverse=True):
+            row = [r for r in above if abs(r[0] - cand) < 45]
+            # collapse scanlines of the same button into distinct x-spans
+            spans = []
+            for r in sorted(row, key=lambda r: r[1]):
+                # Merge only genuinely OVERLAPPING spans. A 10px tolerance
+                # here fused Install Now (647-763) with Go Back (770-868),
+                # because the gap between them is 7px — and the dialog then
+                # looked like a single wide button and was never found.
+                if spans and r[1] <= spans[-1][1]:
+                    spans[-1] = (min(spans[-1][0], r[1]), max(spans[-1][1], r[2]))
+                else:
+                    spans.append((r[1], r[2]))
+            if len(spans) == 2:
+                band, rowy = row, cand
+                break
+        if band is None:
+            return None
         pick = min(band, key=lambda r: r[1])            # LEFTMOST = accept
-        rowy = drow
     else:
         band = [r for r in runs if bottom - r[0] < 45]  # one button row
         pick = max(band, key=lambda r: r[2])            # rightmost = primary
