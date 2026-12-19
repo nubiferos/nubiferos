@@ -45,6 +45,7 @@ Exit codes:
 import argparse
 import contextlib
 import io
+import json
 import os
 import shutil
 import struct
@@ -403,12 +404,59 @@ def to_raw(path, stack):
     if not shutil.which("qemu-img"):
         print("ERROR: qcow2 input needs qemu-img", file=sys.stderr)
         sys.exit(2)
-    tmpdir = tempfile.mkdtemp(prefix="nubifer-verify-")
+
+    # Where to put a 25GB raw copy. tempfile's default is /tmp, which on this
+    # kind of host is a tmpfs — RAM, with a user quota — so the conversion
+    # died at 22GB with "Disk quota exceeded" and took the verification with
+    # it. Pick somewhere with real space and enough of it, and say which.
+    need = qcow2_virtual_size(path)
+    candidates = [os.environ.get("NUBIFER_VERIFY_TMP"),
+                  os.environ.get("TMPDIR"),
+                  "/var/tmp",
+                  os.path.dirname(os.path.abspath(path)),
+                  tempfile.gettempdir()]
+    chosen, free_at_chosen = None, 0
+    for cand in candidates:
+        if not cand or not os.path.isdir(cand):
+            continue
+        try:
+            st = os.statvfs(cand)
+        except OSError:
+            continue
+        free = st.f_bavail * st.f_frsize
+        if free > free_at_chosen:
+            chosen, free_at_chosen = cand, free
+        if need and free > need * 1.1:
+            chosen, free_at_chosen = cand, free
+            break
+    if chosen is None:
+        print("ERROR: no writable scratch directory found", file=sys.stderr)
+        sys.exit(2)
+    if need and free_at_chosen < need:
+        print(f"ERROR: converting this qcow2 needs about {need // 2**30}GiB and "
+              f"the best scratch directory ({chosen}) has "
+              f"{free_at_chosen // 2**30}GiB free.", file=sys.stderr)
+        print("       Set NUBIFER_VERIFY_TMP to a directory with room. Refusing "
+              "to start a conversion that cannot finish.", file=sys.stderr)
+        sys.exit(2)
+
+    tmpdir = tempfile.mkdtemp(prefix="nubifer-verify-", dir=chosen)
     stack.append(tmpdir)
     raw = os.path.join(tmpdir, "disk.raw")
-    print(f"qcow2 detected — converting to a sparse raw copy in {tmpdir}")
+    print(f"qcow2 detected — converting to a sparse raw copy in {tmpdir} "
+          f"({free_at_chosen // 2**30}GiB free)")
     subprocess.run(["qemu-img", "convert", "-O", "raw", path, raw], check=True)
     return raw
+
+
+def qcow2_virtual_size(path):
+    """Virtual size in bytes, or 0 if it cannot be read."""
+    try:
+        out = subprocess.run(["qemu-img", "info", "--output=json", path],
+                             capture_output=True, text=True, check=True).stdout
+        return int(json.loads(out)["virtual-size"])
+    except Exception:
+        return 0
 
 
 def inspect(fh, bootloader_id):
