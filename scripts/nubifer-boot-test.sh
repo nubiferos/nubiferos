@@ -44,27 +44,78 @@ for _ in $(seq 1 240); do
         fi
         emit "calamares-running"
 
-        # Watch for the known flake: Calamares sometimes exits shortly
-        # after starting (under QEMU at least). Dump diagnostics to serial
-        # so CI runs capture the exit reason without interactive access.
-        for _ in $(seq 1 60); do
+        # From here we also report what the INSTALL does, not just that the
+        # installer appeared. The boot test's question is "does Calamares
+        # start"; 0.1.7 answered yes and was still un-installable, because a
+        # grub-pc conflict killed the packages module minutes later. Starting
+        # is not installing, and nothing watched the difference.
+        #
+        # These markers let testing/test-iso-install.sh wait on evidence
+        # instead of a stopwatch. A timeout reports install-outcome-unknown,
+        # never silence — silence is indistinguishable from success.
+        CALA_LOG="/home/installer/.cache/calamares/session.log"
+        started_emitted=""
+        outcome=""
+
+        dump_diagnostics() {
+            {
+                echo "--- /tmp/kiosk-session.log ---"
+                cat /tmp/kiosk-session.log 2>/dev/null
+                echo "--- startx log (tail) ---"
+                tail -30 /tmp/startx.log 2>/dev/null
+                echo "--- calamares session log (tail) ---"
+                tail -60 "$CALA_LOG" 2>/dev/null
+                echo "--- Xorg log errors ---"
+                grep -i "(EE)\|fatal" /home/installer/.local/share/xorg/Xorg.0.log /var/log/Xorg.0.log 2>/dev/null | tail -15
+                echo "--- end diagnostics ---"
+            } > "$SERIAL" 2>/dev/null || true
+        }
+
+        # 2700s ceiling: an unaccelerated TCG install in CI is far slower than
+        # the ~8 min it takes with KVM.
+        for _ in $(seq 1 1350); do
+            if [ -z "$started_emitted" ] \
+               && grep -qE 'Starting job|Running jobs|Installation starting' "$CALA_LOG" 2>/dev/null; then
+                emit "install-started"
+                started_emitted=1
+            fi
+
+            # Failure first: a run that both errors and reaches a "finished"
+            # page must report the error, not the page.
+            if grep -qiE 'Installation failed|Job .* failed|JobQueue failed|installation-failed' "$CALA_LOG" 2>/dev/null; then
+                outcome="failed"
+            elif grep -qiE 'All jobs complete|Installation completed successfully|Jobs finished' "$CALA_LOG" 2>/dev/null; then
+                outcome="finished"
+            fi
+
+            if [ -n "$outcome" ]; then
+                emit "install-$outcome"
+                # The matched line, verbatim: these patterns were written
+                # against Calamares 3.3 without a log in hand, so a run that
+                # matches nothing still has to teach us the real phrasing.
+                grep -iE 'Installation failed|Job .* failed|All jobs complete|Installation completed successfully|Jobs finished' \
+                    "$CALA_LOG" 2>/dev/null | tail -5 > "$SERIAL" 2>/dev/null || true
+                [ "$outcome" = "failed" ] && dump_diagnostics
+                exit 0
+            fi
+
             if ! pgrep -x calamares > /dev/null 2>&1; then
-                emit "WARN calamares-exited-early"
-                {
-                    echo "--- /tmp/kiosk-session.log ---"
-                    cat /tmp/kiosk-session.log 2>/dev/null
-                    echo "--- startx log (tail) ---"
-                    tail -30 /tmp/startx.log 2>/dev/null
-                    echo "--- calamares session log (tail) ---"
-                    tail -40 /home/installer/.cache/calamares/session.log 2>/dev/null
-                    echo "--- Xorg log errors ---"
-                    grep -i "(EE)\|fatal" /home/installer/.local/share/xorg/Xorg.0.log /var/log/Xorg.0.log 2>/dev/null | tail -15
-                    echo "--- end diagnostics ---"
-                } > "$SERIAL" 2>/dev/null || true
+                # Calamares gone without any outcome in the log. If the install
+                # never started this is the old early-exit flake; if it had
+                # started, it died mid-install, which is worse and distinct.
+                if [ -n "$started_emitted" ]; then
+                    emit "install-failed (calamares vanished mid-install)"
+                else
+                    emit "WARN calamares-exited-early"
+                fi
+                dump_diagnostics
                 exit 0
             fi
             sleep 2
         done
+
+        emit "install-outcome-unknown (timed out watching the installer)"
+        dump_diagnostics
         exit 0
     fi
     sleep 2

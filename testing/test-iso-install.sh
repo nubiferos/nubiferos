@@ -1,0 +1,296 @@
+#!/bin/bash
+# Automated END-TO-END install test: boots the ISO, drives Calamares through a
+# real encrypted install, then verifies the disk it produced and boots it.
+#
+# WHY THIS EXISTS. test-iso-boot.sh proves Calamares STARTS. 0.1.7 passed that
+# test, shipped, and could not be installed by anyone: grub-pc declares
+# Conflicts: grub-efi-amd64, so the packages module died minutes after the
+# installer appeared. Every automated check was green because none of them
+# installed anything. Starting is not installing.
+#
+# THE THREE STAGES, and what each one actually proves:
+#   1. install  — drives the installer and waits for the install-finished
+#                 marker from nubifer-boot-test.sh. Hard gate. An install that
+#                 fails or stalls reports install-failed/install-outcome-unknown
+#                 and fails here with the installer's own log on serial.
+#   2. disk     — verify-installed-disk.py on the resulting qcow2: ESP present
+#                 and FAT, GRUB's EFI binary where the firmware will look,
+#                 LUKS header on the root partition, crypttab/fstab agreeing.
+#                 Hard gate, and the one that would have caught a missing
+#                 bootloader.
+#   3. boot     — boots the installed disk with no ISO attached and asserts the
+#                 firmware handed off to something that renders. This stage is
+#                 DELIBERATELY WEAKER than the other two: without OCR it can
+#                 tell a live frame from a black one, not a passphrase prompt
+#                 from a UEFI shell. The screenshot is the evidence; read it.
+#                 Treat stage 3 as "did not fail", and stages 1-2 as the proof.
+#
+# Usage: test-iso-install.sh <path-to-iso> [artifacts-dir]
+# Env:   DISK_SIZE (default 25G), QEMU_RAM (MB), LUKS_PASS, INSTALL_TIMEOUT,
+#        STEPS_FILE (override the keystroke choreography)
+#
+# Exit: 0 all stages passed  1 a stage failed  2 setup error
+#
+# The keystroke choreography in install_steps() was written against Calamares
+# 3.3's page order, not against a recording of a passing run. Expect the first
+# run on a new branding or page set to need tuning; every step screenshots
+# itself to $ART_DIR/step-NN-*.ppm so a failure says which page it was on
+# rather than only that the install never finished.
+
+set -u
+
+ISO_PATH="${1:?usage: test-iso-install.sh <iso> [artifacts-dir]}"
+ART_DIR="${2:-install-test-artifacts}"
+QEMU_RAM="${QEMU_RAM:-4096}"
+DISK_SIZE="${DISK_SIZE:-25G}"
+LUKS_PASS="${LUKS_PASS:-nubiferos123}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+QMP_PY="$HERE/lib/qmp.py"
+
+[ -f "$ISO_PATH" ] || { echo "ERROR: ISO not found: $ISO_PATH"; exit 2; }
+[ -f "$QMP_PY" ]   || { echo "ERROR: missing $QMP_PY"; exit 2; }
+for bin in qemu-system-x86_64 qemu-img python3; do
+    command -v "$bin" > /dev/null || { echo "ERROR: $bin not installed"; exit 2; }
+done
+
+# This test only means something on an ISO that reports install outcome. On an
+# older ISO stage 1 could never pass, and a harness that cannot observe the
+# install must say so rather than fall back to a weaker check and call it green.
+if command -v xorriso > /dev/null; then
+    xorriso -indev "$ISO_PATH" -find / -name 'BOOT*TEST*' 2>/dev/null \
+        | grep -qi 'BOOT.TEST' || {
+        echo "ERROR: this ISO carries no boot-test marker service, so the"
+        echo "       install cannot be observed. Not a pass and not a fail —"
+        echo "       build an ISO from trunk and re-run."
+        exit 2; }
+fi
+
+OVMF_CODE=""; OVMF_VARS_SRC=""
+for pair in \
+    "/usr/share/OVMF/OVMF_CODE_4M.fd:/usr/share/OVMF/OVMF_VARS_4M.fd" \
+    "/usr/share/OVMF/OVMF_CODE.fd:/usr/share/OVMF/OVMF_VARS.fd" \
+    "/usr/share/edk2/x64/OVMF_CODE.4m.fd:/usr/share/edk2/x64/OVMF_VARS.4m.fd" \
+    "/usr/share/edk2/x64/OVMF_CODE.fd:/usr/share/edk2/x64/OVMF_VARS.fd"; do
+    c="${pair%%:*}"; v="${pair##*:}"
+    if [ -f "$c" ] && [ -f "$v" ]; then OVMF_CODE="$c"; OVMF_VARS_SRC="$v"; break; fi
+done
+[ -n "$OVMF_CODE" ] || { echo "ERROR: OVMF not found — install the 'ovmf' package."; exit 2; }
+
+if [ -r /dev/kvm ]; then
+    ACCEL=(-enable-kvm -cpu host)
+    INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-1800}"
+else
+    ACCEL=()
+    INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-3600}"
+    echo "WARNING: no /dev/kvm — TCG emulation, timeout ${INSTALL_TIMEOUT}s"
+fi
+
+mkdir -p "$ART_DIR"
+SERIAL_LOG="$ART_DIR/serial.log"
+BOOT2_SERIAL="$ART_DIR/serial-installed.log"
+QMP_SOCK="$ART_DIR/qmp.sock"
+TARGET_DISK="$ART_DIR/installed.qcow2"
+OVMF_VARS="$ART_DIR/OVMF_VARS.fd"
+: > "$SERIAL_LOG"
+rm -f "$QMP_SOCK" "$TARGET_DISK"
+cp "$OVMF_VARS_SRC" "$OVMF_VARS"
+qemu-img create -f qcow2 "$TARGET_DISK" "$DISK_SIZE" > /dev/null
+echo "UEFI firmware: $OVMF_CODE"
+echo "target disk:   $TARGET_DISK ($DISK_SIZE)"
+
+QEMU_PID=""
+cleanup() { [ -n "$QEMU_PID" ] && kill "$QEMU_PID" 2>/dev/null; wait 2>/dev/null; }
+trap cleanup EXIT
+
+qmp() { python3 "$QMP_PY" "$QMP_SOCK" "$@"; }
+shot() { qmp shot "$ART_DIR/$1.ppm" > /dev/null 2>&1 || true; }
+
+# A real installer frame has many distinct colors; a dead display has one or
+# two. Shared with test-iso-boot.sh's notion of "alive".
+ppm_alive() {
+    python3 - "$1" << 'PYEOF'
+import sys
+try:
+    data = open(sys.argv[1], 'rb').read()
+    if len(data) < 1000:
+        sys.exit(1)
+    body = data[data.find(b'255\n') + 4:]
+    colors = set()
+    for i in range(0, len(body) - 3, 3):
+        colors.add(body[i:i + 3])
+        if len(colors) > 16:
+            sys.exit(0)
+    sys.exit(1)
+except Exception:
+    sys.exit(1)
+PYEOF
+}
+
+wait_for_marker() {
+    # wait_for_marker <timeout> <pattern...> — returns 0 on the first pattern
+    # seen, 1 on timeout. Prints which one matched.
+    local deadline=$(( SECONDS + $1 )); shift
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        for pat in "$@"; do
+            if grep -q "NUBIFER-BOOT-TEST: $pat" "$SERIAL_LOG" 2>/dev/null; then
+                echo "$pat"
+                return 0
+            fi
+        done
+        if [ -n "$QEMU_PID" ] && ! kill -0 "$QEMU_PID" 2>/dev/null; then
+            echo "qemu-exited"
+            return 1
+        fi
+        sleep 5
+    done
+    echo "timeout"
+    return 1
+}
+
+# ---- the choreography ------------------------------------------------------
+# One step per line: `wait N`, `key <combo>[,<combo>...]`, `type <text>`.
+# Calamares' Next button carries an &Next accelerator, so alt-n advances a page
+# in every stock translation. Override wholesale with STEPS_FILE.
+install_steps() {
+    if [ -n "${STEPS_FILE:-}" ]; then cat "$STEPS_FILE"; return; fi
+    cat <<'STEPS'
+wait 10
+key alt-n
+wait 6
+key alt-n
+wait 6
+key alt-n
+wait 8
+key tab,spc
+wait 2
+type LUKS_PASS
+key tab
+type LUKS_PASS
+wait 2
+key alt-n
+wait 10
+key alt-n
+wait 10
+key alt-n
+STEPS
+}
+
+echo ""
+echo "=== stage 1: install ==="
+qemu-system-x86_64 \
+    "${ACCEL[@]}" \
+    -m "$QEMU_RAM" -smp 2 -machine q35 \
+    -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
+    -drive if=pflash,format=raw,unit=1,file="$OVMF_VARS" \
+    -cdrom "$ISO_PATH" -boot d \
+    -drive file="$TARGET_DISK",format=qcow2,if=virtio \
+    -display none -vga std \
+    -serial "file:$SERIAL_LOG" \
+    -qmp "unix:$QMP_SOCK,server,nowait" \
+    -no-reboot &
+QEMU_PID=$!
+
+echo "waiting for the installer to appear..."
+if ! got=$(wait_for_marker 900 calamares-running); then
+    echo "FAIL[stage 1]: installer never came up ($got)"
+    shot "fail-no-installer"
+    echo "--- serial ---"; tail -40 "$SERIAL_LOG"
+    exit 1
+fi
+echo "✓ installer is up"
+shot "step-00-installer-up"
+
+echo "driving the installer..."
+n=0
+while read -r verb arg; do
+    [ -n "$verb" ] || continue
+    n=$((n + 1))
+    case "$verb" in
+        wait) sleep "$arg" ;;
+        key)  # shellcheck disable=SC2086
+              qmp key ${arg//,/ } || echo "  note: step $n ($verb $arg) did not send" ;;
+        type) [ "$arg" = "LUKS_PASS" ] && arg="$LUKS_PASS"
+              qmp type "$arg" || echo "  note: step $n could not type" ;;
+        *)    echo "  note: step $n has unknown verb '$verb' — skipped" ;;
+    esac
+    shot "$(printf 'step-%02d-%s' "$n" "$verb")"
+done < <(install_steps)
+echo "choreography done ($n steps); waiting on the install itself"
+
+got=$(wait_for_marker "$INSTALL_TIMEOUT" install-finished install-failed install-outcome-unknown) || true
+shot "final-installer"
+case "$got" in
+    install-finished)
+        echo "✓ stage 1: the installer reported a completed install" ;;
+    install-failed)
+        echo "FAIL[stage 1]: the installer reported a FAILED install"
+        echo "--- serial (tail) ---"; tail -60 "$SERIAL_LOG"
+        exit 1 ;;
+    *)
+        echo "FAIL[stage 1]: no install outcome after ${INSTALL_TIMEOUT}s ($got)."
+        echo "       The installer was driven but never reported finishing. Most"
+        echo "       likely the keystroke choreography did not reach the install"
+        echo "       page — compare $ART_DIR/step-*.ppm against the page order."
+        echo "--- serial (tail) ---"; tail -60 "$SERIAL_LOG"
+        exit 1 ;;
+esac
+
+qmp powerdown > /dev/null 2>&1 || true
+for _ in $(seq 1 30); do kill -0 "$QEMU_PID" 2>/dev/null || break; sleep 2; done
+kill "$QEMU_PID" 2>/dev/null; wait "$QEMU_PID" 2>/dev/null
+QEMU_PID=""
+
+echo ""
+echo "=== stage 2: the disk it produced ==="
+if python3 "$HERE/verify-installed-disk.py" "$TARGET_DISK"; then
+    echo "✓ stage 2: the installed disk is structurally bootable"
+else
+    echo "FAIL[stage 2]: the install reported success but produced a disk that"
+    echo "       cannot boot. This is the shape of the bug that shipped twice."
+    exit 1
+fi
+
+echo ""
+echo "=== stage 3: boot what was installed (weak check — read the screenshot) ==="
+rm -f "$QMP_SOCK"; : > "$BOOT2_SERIAL"
+qemu-system-x86_64 \
+    "${ACCEL[@]}" \
+    -m "$QEMU_RAM" -smp 2 -machine q35 \
+    -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
+    -drive if=pflash,format=raw,unit=1,file="$OVMF_VARS" \
+    -drive file="$TARGET_DISK",format=qcow2,if=virtio \
+    -display none -vga std \
+    -serial "file:$BOOT2_SERIAL" \
+    -qmp "unix:$QMP_SOCK,server,nowait" \
+    -no-reboot &
+QEMU_PID=$!
+
+sleep 45
+shot "boot-01-firmware"
+# GRUB's LUKS prompt wants the passphrase; typing it is how we get past the
+# prompt into the kernel. If we are not at a prompt this is harmless noise.
+qmp type "$LUKS_PASS" > /dev/null 2>&1 || true
+qmp key ret > /dev/null 2>&1 || true
+sleep 90
+shot "boot-02-after-passphrase"
+
+STAGE3=1
+for f in boot-02-after-passphrase boot-01-firmware; do
+    if ppm_alive "$ART_DIR/$f.ppm"; then
+        echo "✓ stage 3: the installed disk renders a live frame ($f.ppm)"
+        STAGE3=0
+        break
+    fi
+done
+if [ "$STAGE3" != 0 ]; then
+    echo "FAIL[stage 3]: the installed disk produced no live frame. Either the"
+    echo "       firmware found nothing to boot, or it stopped somewhere blank."
+    exit 1
+fi
+
+echo ""
+echo "PASS: installed and booted."
+echo "  stage 1 install  — installer reported install-finished"
+echo "  stage 2 disk     — verify-installed-disk.py passed"
+echo "  stage 3 boot     — live frame; CONFIRM the desktop in $ART_DIR/boot-02-*.ppm"
+exit 0
