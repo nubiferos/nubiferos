@@ -480,7 +480,7 @@ else
 fi
 
 echo ""
-echo "=== stage 3: boot what was installed (weak check — read the screenshot) ==="
+echo "=== stage 3: boot what was installed ==="
 rm -f "$QMP_SOCK"; : > "$BOOT2_SERIAL"
 qemu-system-x86_64 \
     "${ACCEL[@]}" \
@@ -488,32 +488,54 @@ qemu-system-x86_64 \
     -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,unit=1,file="$OVMF_VARS" \
     -drive file="$TARGET_DISK",format=qcow2,if=virtio \
+    -usb -device usb-tablet \
     -display none -vga std \
     -serial "file:$BOOT2_SERIAL" \
     -qmp "unix:$QMP_SOCK,server,nowait" \
     -no-reboot &
 QEMU_PID=$!
 
-sleep 45
-shot "boot-01-firmware"
-# GRUB's LUKS prompt wants the passphrase; typing it is how we get past the
-# prompt into the kernel. If we are not at a prompt this is harmless noise.
-qmp type "$LUKS_PASS" > /dev/null 2>&1 || true
-qmp key ret > /dev/null 2>&1 || true
-sleep 90
-shot "boot-02-after-passphrase"
-
-STAGE3=1
-for f in boot-02-after-passphrase boot-01-firmware; do
-    if ppm_alive "$ART_DIR/$f.ppm"; then
-        echo "✓ stage 3: the installed disk renders a live frame ($f.ppm)"
-        STAGE3=0
-        break
+# This used to assert only that SOME frame rendered, which a UEFI shell or a
+# firmware error screen satisfies just as well as a working boot. GRUB and the
+# initramfs both write their passphrase prompts to the SERIAL console, so the
+# prompts themselves are the evidence: a prompt means the firmware handed off,
+# GRUB ran, and GRUB could read the LUKS header.
+#
+# Counting them also distinguishes the designed two unlocks — GRUB for /boot,
+# initramfs for root, because /boot lives inside the LUKS root — from a third
+# one, which means something unlocks separately.
+PROMPTS=0
+for phase in 1 2 3 4 5 6; do
+    sleep 30
+    shot "boot-phase$phase"
+    NEW="$(tr -d '\000' < "$BOOT2_SERIAL" 2>/dev/null \
+           | grep -ciE 'enter passphrase|please unlock disk' || true)"
+    NEW="${NEW:-0}"
+    if [ "$NEW" -gt "$PROMPTS" ]; then
+        echo "    passphrase prompt #${NEW} — answering"
+        PROMPTS="$NEW"
+        qmp type "$LUKS_PASS" > /dev/null 2>&1 || true
+        qmp key ret > /dev/null 2>&1 || true
     fi
+    [ -n "$QEMU_PID" ] && ! kill -0 "$QEMU_PID" 2>/dev/null && break
 done
-if [ "$STAGE3" != 0 ]; then
-    echo "FAIL[stage 3]: the installed disk produced no live frame. Either the"
-    echo "       firmware found nothing to boot, or it stopped somewhere blank."
+shot "boot-final"
+
+if [ "$PROMPTS" -ge 1 ]; then
+    echo "✓ stage 3: firmware handed off, GRUB read the LUKS header and asked"
+    echo "    to unlock ($PROMPTS prompt(s))"
+    if [ "$PROMPTS" -gt 2 ]; then
+        echo "::warning title=More unlocks than the design calls for::Saw $PROMPTS passphrase prompts. Two are by design (GRUB for /boot, initramfs for root); more means a volume unlocks separately. See .orchestrator/tasks/install-02-swap-third-passphrase.md"
+    fi
+else
+    echo "FAIL[stage 3]: the installed disk never asked for a passphrase."
+    echo "       No prompt on the serial console means the firmware did not"
+    echo "       reach GRUB, or GRUB could not read the LUKS header. This is"
+    echo "       the shape of the July 2026 defect: the install completes and"
+    echo "       the disk will not boot."
+    echo "--- serial (tail) ---"
+    tr -d '\000' < "$BOOT2_SERIAL" | sed -E 's/\x1b\[[0-9;]*[a-zA-Z]//g' \
+        | grep -vE '^[[:space:]]*$' | tail -20
     exit 1
 fi
 
@@ -521,5 +543,5 @@ echo ""
 echo "PASS: installed and booted."
 echo "  stage 1 install  — installer reported install-finished"
 echo "  stage 2 disk     — verify-installed-disk.py passed"
-echo "  stage 3 boot     — live frame; CONFIRM the desktop in $ART_DIR/boot-02-*.ppm"
+echo "  stage 3 boot     — firmware reached GRUB; $PROMPTS unlock prompt(s)"
 exit 0
