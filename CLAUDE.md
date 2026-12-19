@@ -54,6 +54,31 @@ One click advanced the page — and Alt+N worked on the page after that. So:
 `testing/test-iso-install.sh` encodes all of this; `testing/lib/qmp.py` is the
 pointer/keyboard/screenshot client.
 
+**Never infer install completion from a Calamares log string.** Three different
+guesses have now been wrong. `All jobs complete`, `Installation completed
+successfully` and `Jobs finished` do not exist anywhere in Calamares 3.3.
+`JobThread::finalize()` does exist — and fires near the START of the job run,
+so trusting it powered a VM off at 3% ("Creating new root partition") and then
+reported the half-built disk as NOT BOOTABLE, making a healthy released ISO
+look broken.
+
+Success is observed instead: Calamares mounts the target at
+`/tmp/calamares-root-*`, so `scripts/nubifer-boot-test.sh` waits for
+`grubx64.efi`/`bootx64.efi` to actually appear on the target's ESP and then for
+that target to be unmounted by the `umount` module. Failure detection still
+reads the log, because those strings are real and were verified by running
+`strings` on the shipped `libcalamares.so.3.3.8` extracted from the ISO's
+squashfs — Debian's archive no longer carries Calamares 3.3, so the ISO is the
+only authoritative copy.
+
+**Run the full install test** (drives the installer, verifies the disk, boots
+it). Artifacts must NOT go under `/tmp` — it is a 31G tmpfs on this box and the
+harness refuses:
+
+```bash
+testing/test-iso-install.sh <iso> /var/tmp/nubiferos-vm/run1
+```
+
 **Do NOT re-add:**
 - `build/setup-calamares-minimal.sh` to CI — it overwrites the curated
   installer/calamares/ configs (shipped broken ISOs for months)
